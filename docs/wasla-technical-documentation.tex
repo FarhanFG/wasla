@@ -1,0 +1,1081 @@
+% Wasla --- Core Speech Engine, Streaming API, and LIBRAS Sign Matching
+% Technical Documentation (LaTeX)
+%
+% Compile (TeX Live / MacTeX):
+%   cd docs
+%   pdflatex wasla-technical-documentation.tex
+%   pdflatex wasla-technical-documentation.tex
+%
+% Requires standard packages: geometry, xcolor, hyperref, listings,
+% booktabs, enumitem, tikz, titlesec, fancyhdr, lastpage, lmodern.
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=22mm]{geometry}
+\usepackage{microtype}
+\usepackage{setspace}
+\setstretch{1.08}
+
+\usepackage{xcolor}
+\usepackage{hyperref}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!55!black,
+  urlcolor=blue!55!black,
+  citecolor=blue!55!black,
+  pdftitle={Wasla Technical Documentation},
+  pdfauthor={Wasla Project}
+}
+
+\usepackage{listings}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{lastpage}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+
+% --- Brand / UI accent colors (aligned with the /test console) ---
+\definecolor{WaslaNavy}{HTML}{0B1020}
+\definecolor{WaslaBlue}{HTML}{3B82F6}
+\definecolor{WaslaGreen}{HTML}{10B981}
+\definecolor{WaslaAmber}{HTML}{F59E0B}
+\definecolor{WaslaRed}{HTML}{EF4444}
+\definecolor{WaslaMuted}{HTML}{64748B}
+\definecolor{CodeBg}{HTML}{F4F6F8}
+
+% --- Callout boxes (no tcolorbox dependency) ---
+\newenvironment{infobox}[1]{%
+  \par\medskip
+  \noindent\fcolorbox{WaslaBlue!35}{WaslaBlue!6}{%
+    \begin{minipage}{\dimexpr\linewidth-2\fboxsep-2\fboxrule}%
+      \textbf{\textcolor{WaslaBlue}{#1}}\par\smallskip
+}{%
+    \end{minipage}%
+  }\par\medskip
+}
+\newenvironment{warnbox}[1]{%
+  \par\medskip
+  \noindent\fcolorbox{WaslaAmber!55}{WaslaAmber!8}{%
+    \begin{minipage}{\dimexpr\linewidth-2\fboxsep-2\fboxrule}%
+      \textbf{\textcolor{WaslaAmber!85!black}{#1}}\par\smallskip
+}{%
+    \end{minipage}%
+  }\par\medskip
+}
+\newenvironment{dangerbox}[1]{%
+  \par\medskip
+  \noindent\fcolorbox{WaslaRed!55}{WaslaRed!8}{%
+    \begin{minipage}{\dimexpr\linewidth-2\fboxsep-2\fboxrule}%
+      \textbf{\textcolor{WaslaRed!85!black}{#1}}\par\smallskip
+}{%
+    \end{minipage}%
+  }\par\medskip
+}
+
+\lstdefinestyle{WaslaJSON}{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  rulecolor=\color{WaslaMuted!40},
+  backgroundcolor=\color{CodeBg},
+  columns=fullflexible,
+  showstringspaces=false,
+  keepspaces=true
+}
+\lstdefinestyle{WaslaBash}{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  rulecolor=\color{WaslaMuted!40},
+  backgroundcolor=\color{CodeBg},
+  columns=fullflexible,
+  showstringspaces=false,
+  keepspaces=true,
+  language=bash
+}
+\lstset{style=WaslaJSON}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\textcolor{WaslaNavy}{\textbf{Wasla}}}
+\rhead{\textcolor{WaslaMuted}{Technical Documentation v0.1.0}}
+\cfoot{\thepage\ / \pageref{LastPage}}
+
+\title{\textcolor{WaslaNavy}{\textbf{Wasla}}\\[0.25em]
+\large Core Speech Engine, Streaming API, and LIBRAS Sign Matching\\[0.35em]
+\large Technical Specification}
+\author{Engineering Documentation}
+\date{24 August 2026 \quad$\cdot$\quad Version 0.1.0}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\begin{abstract}
+\noindent
+\textbf{Wasla} is a real-time speech-to-text and sign-language assistive service.
+It is implemented as a custom Node.js HTTP server that hosts a \textbf{Next.js~15}
+application and a \textbf{WebSocket} streaming endpoint. Spoken Portuguese
+(\texttt{pt-BR}) is transcribed by \textbf{Deepgram Nova-3}. Transcript segments
+are matched against a local \textbf{LIBRAS} (L\'{i}ngua Brasileira de Sinais)
+video catalog and returned alongside partial and final events.
+
+This document specifies the architecture, audio contract, REST and WebSocket
+protocols, session lifecycle, sign-matching algorithm, authentication model,
+test console, operational constraints, and deployment guidance. It describes
+the implementation as of package version \texttt{0.1.0}.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%==============================================================================
+\section{Introduction}
+\label{sec:intro}
+%==============================================================================
+
+\subsection{Purpose}
+Wasla exposes a low-latency transcription pipeline suitable for conversational
+and assistive use cases. A client:
+\begin{enumerate}[leftmargin=*]
+  \item creates a session over REST;
+  \item streams \textbf{16\,kHz mono PCM16LE} audio over WebSocket;
+  \item receives \textbf{partial} transcript events as windows of audio are
+        transcribed;
+  \item receives a \textbf{final} event (or a REST finalize response) with
+        punctuated, timestamped segments and matched LIBRAS clips.
+\end{enumerate}
+
+The service is designed so a browser or a headless client can integrate the
+same contract. A first-party Test Console at \texttt{/test} demonstrates the
+full loop: microphone capture, streaming, transcript display, and sequential
+playback of matched sign videos.
+
+\subsection{Primary language and locale}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Spoken language}: Brazilian Portuguese.
+  \item \textbf{Deepgram language code}: \texttt{pt-BR} (the client library
+        maps the short code \texttt{pt} to \texttt{pt-BR}).
+  \item \textbf{UI locale}: \texttt{pt-BR} on the HTML document.
+  \item \textbf{Sign language}: LIBRAS, served from on-disk MP4 clips whose
+        English gloss filenames are mapped from Portuguese aliases.
+\end{itemize}
+
+\subsection{Product framing}
+Wasla is both a \textbf{core speech engine} (REST + WebSocket transcription
+API) and an \textbf{assistive overlay} that turns recognized Portuguese
+phrases into playable sign-language clips. Sign matching is a first-class
+server-side module (\texttt{src/lib/signs.ts}), not a client-only demo.
+
+\subsection{Non-goals of the current implementation}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Persistent storage}: sessions live in a process-local
+        \texttt{Map}. A restart clears all sessions.
+  \item \textbf{True streaming ASR}: Deepgram is invoked as a \textbf{chunked
+        batch} \texttt{POST /v1/listen} per audio window, not as Deepgram's
+        live WebSocket streaming API.
+  \item \textbf{Multi-instance session sharing}: REST handlers and the
+        WebSocket server must share one Node process (or a future shared
+        store).
+  \item \textbf{Speaker diarization, translation, or TTS}.
+  \item \textbf{Automatic language detection}: language is fixed to
+        Portuguese.
+\end{itemize}
+
+\begin{infobox}{Scope of this document}
+This specification matches the source tree: \texttt{server.ts},
+\texttt{app/api/**}, \texttt{src/lib/**}, \texttt{app/test/**}, and
+\texttt{Dataset/}. Earlier drafts that mentioned Groq, Whisper, or Spanish
+do not apply to this codebase.
+\end{infobox}
+
+%==============================================================================
+\section{System Architecture}
+\label{sec:arch}
+%==============================================================================
+
+\subsection{High-level components}
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Custom Node HTTP server} (\texttt{server.ts}):
+        instantiates Next.js, serves HTTP through
+        \texttt{app.getRequestHandler()}, and handles WebSocket upgrades on
+        \texttt{/api/stream}.
+  \item \textbf{Next.js App Router} (\texttt{app/}): landing page, Test
+        Console, and REST routes under \texttt{app/api/**}.
+  \item \textbf{In-memory session registry} (\texttt{src/lib/sessions.ts}):
+        PCM buffer, segmentation, transcript store, finalize, echo
+        suppression, and sign emission bookkeeping.
+  \item \textbf{Deepgram client} (\texttt{src/lib/deepgram.ts}): wraps PCM
+        in a WAV container and POSTs to Deepgram Listen (Nova-3).
+  \item \textbf{Sign catalog} (\texttt{src/lib/signs.ts}): walks
+        \texttt{Dataset/**/*.mp4}, builds a phrase table, and matches
+        Portuguese text to gloss clips.
+  \item \textbf{Authentication} (\texttt{src/lib/auth.ts}): API-key checks
+        for REST and WebSocket upgrades.
+\end{enumerate}
+
+\subsection{Request flow}
+\begin{center}
+\begin{tikzpicture}[
+  font=\small,
+  box/.style={draw=WaslaNavy!70, rounded corners=3pt, align=center,
+              inner sep=6pt, minimum height=9.2mm, fill=WaslaBlue!8},
+  ext/.style={draw=WaslaGreen!70!black, rounded corners=3pt, align=center,
+              inner sep=6pt, minimum height=9.2mm, fill=WaslaGreen!10},
+  arr/.style={-{Latex}, WaslaNavy!80, thick}
+]
+  \node[box, minimum width=2.7cm] (client) {Client\\(browser / SDK)};
+  \node[box, minimum width=3.0cm, right=1.15cm of client] (http)
+    {Custom HTTP server\\(\texttt{server.ts})};
+  \node[box, minimum width=2.6cm, above right=0.55cm and 1.05cm of http] (rest)
+    {Next.js REST\\(\texttt{app/api})};
+  \node[box, minimum width=2.6cm, below right=0.55cm and 1.05cm of http] (ws)
+    {WebSocket\\(\texttt{/api/stream})};
+  \node[box, minimum width=2.8cm, right=1.15cm of rest] (sess)
+    {Session registry\\(\texttt{sessions.ts})};
+  \node[ext, minimum width=2.6cm, right=1.15cm of sess] (dg)
+    {Deepgram\\Nova-3};
+  \node[box, minimum width=2.6cm, right=1.15cm of ws] (signs)
+    {Sign matcher\\(\texttt{signs.ts})};
+  \node[box, minimum width=2.4cm, below=0.85cm of signs] (ds)
+    {\texttt{Dataset/}\\MP4 clips};
+
+  \draw[arr] (client) -- (http);
+  \draw[arr] (http) -- (rest);
+  \draw[arr] (http) -- (ws);
+  \draw[arr] (rest) -- (sess);
+  \draw[arr] (ws) -- (sess);
+  \draw[arr] (sess) -- (dg);
+  \draw[arr] (ws) -- (signs);
+  \draw[arr] (sess) -- (signs);
+  \draw[arr] (signs) -- (ds);
+\end{tikzpicture}
+\end{center}
+
+\subsection{Runtime and process model}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Single process}: \texttt{npm run dev} and
+        \texttt{npm run start} both execute \texttt{tsx server.ts}. REST
+        and WebSocket share the same in-memory \texttt{Map}.
+  \item \textbf{Listen address}: \texttt{HOSTNAME} (default
+        \texttt{0.0.0.0}) and \texttt{PORT} (default \texttt{3000}).
+  \item \textbf{Development caveat}: Next.js may compile route handlers in
+        a worker that does not share the WebSocket process map. The upgrade
+        handler therefore calls \texttt{createSessionWithId(sessionId)} if
+        the session is missing, so a browser client still works after
+        \texttt{POST /api/sessions}.
+\end{itemize}
+
+\begin{warnbox}{Scaling implication}
+In-memory sessions are correct for a single Node process. Horizontal
+scaling requires a shared session store and sticky WebSocket routing (or
+a broker). Do not put this process behind a multi-instance load balancer
+without that work.
+\end{warnbox}
+
+\subsection{Technology stack}
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}llp{7.6cm}@{}}
+\toprule
+\textbf{Component} & \textbf{Version / choice} & \textbf{Role} \\
+\midrule
+Runtime & Node.js (ESM) & Custom HTTP + WebSocket server \\
+Framework & Next.js \texttt{\^{}15.3} & App Router pages and REST routes \\
+UI & React \texttt{\^{}19.1} & Landing page and Test Console \\
+Language & TypeScript 6 (strict) & Application source \\
+Validation & Zod \texttt{\^{}3.25} & \texttt{POST /api/sessions} body \\
+WebSocket & \texttt{ws} \texttt{\^{}8.18} & Streaming endpoint \\
+STT provider & Deepgram Nova-3 & Chunked Portuguese transcription \\
+Dev runner & \texttt{tsx} & Execute \texttt{server.ts} without a build \\
+\bottomrule
+\end{tabular}
+\caption{Technology stack}
+\end{table}
+
+Scripts:
+\begin{lstlisting}[style=WaslaBash]
+npm run dev      # tsx server.ts  (development)
+npm run build    # next build
+npm run start    # NODE_ENV=production tsx server.ts
+npm run lint     # next lint
+\end{lstlisting}
+
+%==============================================================================
+\section{Configuration and Environment}
+\label{sec:config}
+%==============================================================================
+
+\texttt{server.ts} imports \texttt{dotenv/config}, so a project-root
+\texttt{.env} is loaded when the custom server starts. Next.js route
+handlers also read \texttt{process.env} after that load.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}llp{7.4cm}@{}}
+\toprule
+\textbf{Variable} & \textbf{Required?} & \textbf{Purpose} \\
+\midrule
+\texttt{DEEPGRAM\_API\_KEY} & Yes (STT) & Token for Deepgram Listen. \\
+\texttt{WASLA\_API\_KEY} & Strongly recommended & Client-facing key for REST and WS. \\
+\texttt{NODE\_ENV} & Optional & \texttt{production} switches \texttt{wsUrl} to \texttt{wss}. \\
+\texttt{PORT} & Optional & Listen port (default \texttt{3000}). \\
+\texttt{HOSTNAME} & Optional & Bind address (default \texttt{0.0.0.0}). \\
+\bottomrule
+\end{tabular}
+\caption{Environment variables}
+\end{table}
+
+Authentication expected-key resolution (\texttt{src/lib/auth.ts}):
+\[
+\texttt{WASLA\_API\_KEY} \;\Vert\; \texttt{DEEPGRAM\_API\_KEY} \;\Vert\; \varepsilon
+\]
+If both client and provider keys are unset, REST returns HTTP 500
+(``Server misconfigured'') and WebSocket upgrades are rejected.
+
+\begin{dangerbox}{Do not reuse the provider key in production}
+If \texttt{WASLA\_API\_KEY} is omitted, the server accepts
+\texttt{DEEPGRAM\_API\_KEY} as the client credential. That couples a
+billable third-party secret to browser-visible auth. Always set a
+dedicated \texttt{WASLA\_API\_KEY} and never ship
+\texttt{DEEPGRAM\_API\_KEY} to the client.
+\end{dangerbox}
+
+Next.js also allows selected development origins
+(\texttt{localhost}, \texttt{127.0.0.1}, \texttt{0.0.0.0}, and
+\texttt{*.ngrok-*.app / .io}) via \texttt{allowedDevOrigins} in
+\texttt{next.config.ts}.
+
+%==============================================================================
+\section{Authentication}
+\label{sec:auth}
+%==============================================================================
+
+\subsection{REST}
+Every REST handler under \texttt{/api/health} and \texttt{/api/sessions}
+calls \texttt{assertApiKey}. Accepted credentials:
+\begin{itemize}[leftmargin=*]
+  \item Header \texttt{x-api-key: <token>}
+  \item Header \texttt{Authorization: Bearer <token>}
+\end{itemize}
+
+Outcomes:
+\begin{itemize}[leftmargin=*]
+  \item \texttt{401} --- missing or incorrect key.
+  \item \texttt{500} --- no expected key configured on the server.
+\end{itemize}
+
+Sign catalog routes (\texttt{/api/signs}, \texttt{/api/signs/clip/:id})
+are currently \textbf{unauthenticated} so the Test Console can fetch and
+play MP4s without attaching a key to \texttt{<video src>}. Treat clip URLs
+as internally reachable, not as a public CDN.
+
+\subsection{WebSocket upgrade}
+Browsers cannot set arbitrary headers on a WebSocket handshake. The server
+accepts any one of:
+\begin{itemize}[leftmargin=*]
+  \item \texttt{x-api-key} (Node / curl / \texttt{ws} clients);
+  \item \texttt{Authorization: Bearer \ldots};
+  \item \texttt{Sec-WebSocket-Protocol} containing the token
+        \texttt{wasla} plus the API key, e.g.\
+        \texttt{new WebSocket(url, ["wasla", apiKey])}.
+\end{itemize}
+The first subprotocol entry that is not literally \texttt{wasla} is treated
+as the key. Failed upgrades receive \texttt{HTTP/1.1 401 Unauthorized} and
+the socket is destroyed. A missing \texttt{sessionId} query parameter
+yields \texttt{400 Bad Request}. Paths other than \texttt{/api/stream} are
+destroyed without a response body.
+
+\begin{infobox}{Test Console}
+\texttt{app/test/TestConsole.tsx} uses the subprotocol mechanism. Same-origin
+testing is the supported browser path.
+\end{infobox}
+
+%==============================================================================
+\section{REST API}
+\label{sec:rest}
+%==============================================================================
+
+Base URL in development: \texttt{http://localhost:3000}.
+All JSON responses use \texttt{application/json}. Route handlers set
+\texttt{export const runtime = "nodejs"}.
+
+\subsection{\texttt{GET /api/health}}
+Readiness probe and audio-contract advertisement. Requires API key.
+
+\begin{lstlisting}
+{
+  "ok": true,
+  "now": 1710000000000,
+  "hasDeepgramKey": true,
+  "language": "pt-BR",
+  "audio": {
+    "sampleRateHz": 16000,
+    "channels": 1,
+    "encoding": "pcm_s16le"
+  }
+}
+\end{lstlisting}
+
+\subsection{\texttt{POST /api/sessions}}
+Creates a session. Optional JSON body, validated by Zod:
+\begin{lstlisting}
+{ "sampleRate": 16000 }
+\end{lstlisting}
+\texttt{sampleRate} must be a positive integer when present. Default is
+16\,000. The handler also fails with HTTP 400 if
+\texttt{DEEPGRAM\_API\_KEY} is missing.
+
+Response:
+\begin{lstlisting}
+{
+  "sessionId": "<uuid>",
+  "status": "created",
+  "wsUrl": "ws://<host>/api/stream?sessionId=<uuid>",
+  "audio": {
+    "sampleRateHz": 16000,
+    "channels": 1,
+    "encoding": "pcm_s16le"
+  }
+}
+\end{lstlisting}
+In production (\texttt{NODE\_ENV=production}) \texttt{wsUrl} uses the
+\texttt{wss} scheme. The host is taken from the incoming
+\texttt{Host} header.
+
+\subsection{\texttt{GET /api/sessions}}
+Lists in-memory sessions (debug / admin):
+\begin{lstlisting}
+{
+  "sessions": [
+    {
+      "id": "<uuid>",
+      "createdAt": 1710000000000,
+      "status": "streaming",
+      "segments": 4
+    }
+  ]
+}
+\end{lstlisting}
+
+\subsection{\texttt{GET /api/sessions/:id}}
+Returns one session or HTTP 404.
+\begin{lstlisting}
+{
+  "sessionId": "<uuid>",
+  "status": "streaming",
+  "createdAt": 1710000000000,
+  "segments": [ /* TranscriptSegment[] */ ],
+  "lastPartialText": "...",
+  "lastError": null
+}
+\end{lstlisting}
+
+\subsection{\texttt{DELETE /api/sessions/:id}}
+Finalizes the session: drains remaining PCM, marks segments final, applies
+punctuation, returns the consolidated transcript. HTTP 404 if unknown.
+\begin{lstlisting}
+{
+  "sessionId": "<uuid>",
+  "status": "finished",
+  "finalText": "Olá. Obrigado.",
+  "segments": [ /* final TranscriptSegment[] */ ]
+}
+\end{lstlisting}
+
+\subsection{\texttt{GET /api/signs}}
+Lists the loaded catalog (id, English gloss, category, clip URL). No API
+key. Used by tooling and the Test Console ``try a phrase'' path.
+
+\subsection{\texttt{POST /api/signs}}
+Matches free text without creating a session.
+\begin{lstlisting}
+Request:  { "text": "olá, obrigado, água" }
+Response: { "text": "olá, obrigado, água", "signs": [ /* SignClip[] */ ] }
+\end{lstlisting}
+HTTP 400 if \texttt{text} is missing or blank.
+
+\subsection{\texttt{GET /api/signs/clip/:id}}
+Streams the MP4 for a catalog id. Supports HTTP \texttt{Range} (206 Partial
+Content) so \texttt{<video>} can seek. Unknown ids return 404; unsatisfiable
+ranges return 416. Cache-Control is \texttt{public, max-age=3600}.
+
+%==============================================================================
+\section{WebSocket Streaming API}
+\label{sec:ws}
+%==============================================================================
+
+\subsection{Endpoint}
+\texttt{WS /api/stream?sessionId=<uuid>}
+
+Upgrade is handled only on that pathname. After a successful handshake the
+server sends \texttt{ready}. If Deepgram is not configured it sends
+\texttt{error} and closes with code 1011.
+
+\subsection{Client $\rightarrow$ server}
+
+\subsubsection{\texttt{audio}}
+\begin{lstlisting}
+{ "type": "audio", "data": "<base64 PCM16LE bytes>" }
+\end{lstlisting}
+\texttt{data} must be a Base64 string. The decoded buffer is appended to
+the session PCM queue. The server then attempts
+\texttt{maybeTranscribeNextSegment} with \texttt{segmentMs = 800}.
+
+\subsubsection{\texttt{stop}}
+\begin{lstlisting}
+{ "type": "stop" }
+\end{lstlisting}
+Triggers \texttt{finalizeSession}. The server emits \texttt{final} and
+closes with code 1000. Finalize errors emit \texttt{error} and close with
+1011.
+
+\subsubsection{\texttt{ping}}
+\begin{lstlisting}
+{ "type": "ping" }
+\end{lstlisting}
+Replies \texttt{\{"type":"pong","ts": <epoch-ms>\}}.
+
+Unknown types and invalid JSON produce an \texttt{error} frame; the
+connection stays open.
+
+\subsection{Server $\rightarrow$ client}
+
+\subsubsection{\texttt{ready}}
+\begin{lstlisting}
+{
+  "type": "ready",
+  "sessionId": "<uuid>",
+  "audio": {
+    "sampleRateHz": 16000,
+    "channels": 1,
+    "encoding": "pcm_s16le"
+  }
+}
+\end{lstlisting}
+
+\subsubsection{\texttt{partial}}
+Emitted when a window produces one or more stored (non-echo) segments.
+\begin{lstlisting}
+{
+  "type": "partial",
+  "sessionId": "<uuid>",
+  "text": "<concatenated NEW segment text>",
+  "segments": [ /* TranscriptSegment[] for this window */ ],
+  "signs": [ /* flattened SignClip[] from those segments */ ]
+}
+\end{lstlisting}
+
+\subsubsection{\texttt{final}}
+\begin{lstlisting}
+{
+  "type": "final",
+  "sessionId": "<uuid>",
+  "text": "<full joined transcript>",
+  "segments": [ /* all stored segments, isFinal=true */ ],
+  "signs": [ /* flattened SignClip[] */ ]
+}
+\end{lstlisting}
+
+\subsubsection{\texttt{error}}
+\begin{lstlisting}
+{ "type": "error", "error": "<message>" }
+\end{lstlisting}
+
+\subsection{Typical sequence}
+\begin{enumerate}[leftmargin=*]
+  \item \texttt{POST /api/sessions} $\rightarrow$ \texttt{sessionId}, \texttt{wsUrl}.
+  \item Connect WebSocket with API key (header or subprotocol).
+  \item Receive \texttt{ready}.
+  \item Send \texttt{audio} frames ($\approx$ 800\,ms of PCM per send is typical).
+  \item Receive zero or more \texttt{partial} events.
+  \item Send \texttt{stop}; receive \texttt{final}; connection closes.
+\end{enumerate}
+
+%==============================================================================
+\section{Audio Format and Segmentation}
+\label{sec:audio}
+%==============================================================================
+
+\subsection{Wire contract}
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Field} & \textbf{Value} \\
+\midrule
+Sample rate & 16\,000 Hz (default and Test Console target) \\
+Channels & 1 (mono) \\
+Sample format & signed 16-bit little-endian PCM \\
+Encoding name & \texttt{pcm\_s16le} \\
+Transport & raw PCM bytes, Base64 inside a JSON WebSocket text frame \\
+\bottomrule
+\end{tabular}
+\caption{Audio contract}
+\end{table}
+
+Bytes per sample $= 2$. An 800\,ms window is
+\[
+16000 \times 0.8 \times 2 = 25\,600 \text{ bytes}.
+\]
+The demo client and Test Console both target this chunk size.
+
+\subsection{Server-side windowing}
+\texttt{maybeTranscribeNextSegment} does not transcribe on every socket
+message. It waits until the pending buffer holds at least
+\texttt{segmentMs} of audio (default 800\,ms), then takes up to
+\texttt{maxSegmentMs} (default 1\,200\,ms). During finalize,
+\texttt{segmentMs} is lowered to 1\,ms so leftover audio is drained in
+$\le 1\,200$\,ms slices.
+
+A session-level \texttt{inFlight} flag serializes Deepgram calls so two
+windows are never transcribed concurrently for the same session.
+
+\subsection{WAV wrapping}
+Deepgram Listen is called with \texttt{Content-Type: audio/wav}.
+\texttt{pcm16ToWavBuffer} (\texttt{src/lib/wav.ts}) prepends a 44-byte
+canonical RIFF/WAVE header (PCM format 1, 16-bit, mono) and concatenates
+the raw samples. No disk I/O.
+
+\begin{warnbox}{Latency versus accuracy}
+Shorter windows reduce time-to-first-partial but increase boundary
+artifacts (cut words, repeated short tokens). Longer windows stabilize
+phrases at the cost of delay. 800\,ms / 1\,200\,ms is the implemented
+default, not a Deepgram constraint.
+\end{warnbox}
+
+%==============================================================================
+\section{Transcription Pipeline}
+\label{sec:stt}
+%==============================================================================
+
+\subsection{Deepgram request}
+\texttt{transcribePcm16Mono} POSTs the WAV buffer to
+\begin{center}
+\url{https://api.deepgram.com/v1/listen}
+\end{center}
+with query parameters:
+\begin{itemize}[leftmargin=*]
+  \item \texttt{model=nova-3}
+  \item \texttt{language=pt-BR}
+  \item \texttt{smart\_format=true}
+  \item \texttt{punctuate=true}
+\end{itemize}
+Authorization: \texttt{Token <DEEPGRAM\_API\_KEY>}.
+
+Non-OK HTTP statuses, HTML bodies (typical of a bad key), and non-JSON
+payloads are raised as errors and mark the session \texttt{error}.
+
+\subsection{Response mapping}
+The first channel / first alternative is used. Word timings
+(\texttt{words[0].start} \ldots \texttt{words[n].end}, seconds) become a
+single relative segment spanning the utterance. Absolute timestamps:
+\[
+\texttt{startMs} = t_{\mathrm{chunk}} + \lfloor 1000 \cdot t_{\mathrm{start}} \rceil,\quad
+\texttt{endMs}   = t_{\mathrm{chunk}} + \lfloor 1000 \cdot t_{\mathrm{end}} \rceil
+\]
+where $t_{\mathrm{chunk}}$ is derived from
+\texttt{processedSamples / sampleRate}. If Deepgram returns no words, the
+segment spans the full PCM window.
+
+\subsection{Echo suppression}
+Before a segment is stored, its text is Unicode-normalized (NFD, strip
+combining marks), lowercased, and stripped of common punctuation. A new
+segment is dropped if an earlier segment has the same normalized text and
+started less than \textbf{8\,000\,ms} earlier. This reduces repeated
+short hallucinations across consecutive 800\,ms windows.
+
+\subsection{Partial versus final}
+\begin{itemize}[leftmargin=*]
+  \item Streaming windows store \texttt{isFinal = false}.
+  \item \texttt{finalizeSession} drains the buffer, then maps every stored
+        segment to \texttt{isFinal = true} and runs
+        \texttt{basicPunctuateFinal}: capitalize the first letter and
+        append a period unless the text already ends with
+        \texttt{. ! ? \ldots}.
+\end{itemize}
+
+\subsection{Client-side noise gate (Test Console only)}
+The browser computes RMS on each \texttt{ScriptProcessor} buffer
+(threshold $0.01$) with a six-frame hangover. Silence is not sent. This
+is \textbf{not} enforced for arbitrary API clients; a production client
+should implement VAD or accept more silent-window hallucinations.
+
+%==============================================================================
+\section{LIBRAS Sign Matching}
+\label{sec:signs}
+%==============================================================================
+
+\subsection{Dataset layout}
+Clips live under \texttt{Dataset/}. Top-level folders are categories
+prefixed with \texttt{Move- }:
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Folder} & \textbf{Theme} \\
+\midrule
+\texttt{Move- Greetings \& social} & Hello, Thank you, Please, \ldots \\
+\texttt{Move- People} & Mother, Father, Family, \ldots \\
+\texttt{Move- Questions} & What, Where, Who, Why, \ldots \\
+\texttt{Move- Time} & Now, Tomorrow, Morning, \ldots \\
+\texttt{Move- Numbers} & One, Nine, Twenty \\
+\texttt{Move- Common verbs} & Come, Go, Eat, See, \ldots \\
+\texttt{Move- Directions} & Left, Up, Down, Here, Enter \\
+\texttt{Move- Everyday objects} & Water, Food, Home, Phone, \ldots \\
+\texttt{Move- Basic needs} & Help, Bathroom, Hospital, \ldots \\
+\texttt{Move- Feelings \& states} & Happy, Sad, Hungry, Tired, \ldots \\
+\texttt{Move- Emergency \& medical stress-test} & Emergency, Injury, Bleeding \\
+\texttt{Move- Abstract \& harder concepts} & Danger, Freedom, Decision, \ldots \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Filenames follow \texttt{<English Gloss>\_Articulador3.mp4}. The catalog
+strips the \texttt{\_ArticuladorN} suffix. The English gloss becomes the
+canonical id after folding and hyphenation (\texttt{thank-you},
+\texttt{hello}). There are 72 MP4 files in the current tree (one clip per
+gloss in the shipped set).
+
+\subsection{Portuguese alias table}
+Deepgram emits Portuguese. Filenames are English. \texttt{ALIASES} maps
+each English gloss to Portuguese (and extra English) surface forms, for
+example:
+\begin{itemize}[leftmargin=*]
+  \item Hello $\mapsto$ ol\'{a}, ola, oi, e a\'{i}, hello, hi
+  \item Thank you $\mapsto$ obrigado, obrigada, valeu, thanks
+  \item Water $\mapsto$ \'{a}gua, agua, beber, bebe
+  \item Help $\mapsto$ ajuda, ajudar, me ajuda, socorro
+\end{itemize}
+Matching is performed on a folded string: NFD, strip diacritics,
+lowercase, replace non-letter/digit runs with spaces.
+
+\subsection{Longest-phrase scan}
+\texttt{matchDictionary} tokenizes the folded utterance and, at each
+index, tries the longest remaining token span first against
+\texttt{phraseTable} (sorted by phrase length descending). A hit advances
+the cursor by that span so overlapping aliases do not double-fire.
+
+\textbf{Weak aliases} (\texttt{um}, \texttt{uma}, \texttt{que},
+\texttt{para}, \texttt{ok}, \texttt{go}, \ldots) match only when the
+\emph{entire} utterance equals that phrase. This prevents ``um'' inside
+unrelated speech from triggering the number \emph{One}.
+
+\subsection{Emission throttling}
+When a segment matches clips, each clip id is recorded on
+\texttt{session.emittedSigns} with the segment start time. The same id is
+suppressed for 8\,000\,ms so a looping ``obrigado'' does not enqueue the
+same video every window.
+
+\subsection{\texttt{SignClip} payload}
+\begin{lstlisting}
+{
+  "id": "hello",
+  "gloss": "Hello",
+  "detected": "ola",
+  "src": "/api/signs/clip/hello",
+  "category": "Greetings & social"
+}
+\end{lstlisting}
+\texttt{src} is a same-origin URL the browser \texttt{<video>} element can
+play. \texttt{detected} is the folded surface form that triggered the hit.
+
+\begin{infobox}{Catalog load}
+\texttt{loadSignCatalog} walks the filesystem once and caches records in
+module memory. Adding MP4s requires a process restart (or a future reload
+hook). Gloss ids collide if two files fold to the same slug; last-write
+wins in the \texttt{byId} map.
+\end{infobox}
+
+%==============================================================================
+\section{Data Model}
+\label{sec:model}
+%==============================================================================
+
+\subsection{Session}
+\begin{lstlisting}
+{
+  id: string                 // UUID (REST) or client-supplied (WS fallback)
+  createdAt: number          // Date.now()
+  status: SessionStatus
+  sampleRate: number         // default 16000
+  channels: 1
+  processedSamples: number   // samples already cut into windows
+  buffer: Buffer             // pending PCM16LE
+  segments: TranscriptSegment[]
+  lastPartialText: string
+  lastError?: string
+  inFlight: boolean
+  emittedSigns: { id: string; atMs: number }[]
+}
+\end{lstlisting}
+
+\subsection{Transcript segment}
+\begin{lstlisting}
+{
+  "index": 12,
+  "startMs": 9600,
+  "endMs": 10400,
+  "text": "Olá.",
+  "isFinal": true,
+  "signs": [ { "id": "hello", "gloss": "Hello", "...": "..." } ]
+}
+\end{lstlisting}
+
+\subsection{Session state machine}
+\begin{center}
+\begin{tikzpicture}[
+  font=\small,
+  st/.style={draw=WaslaNavy!70, rounded corners=3pt, minimum width=2.35cm,
+             minimum height=8.5mm, align=center, fill=WaslaBlue!8},
+  er/.style={draw=WaslaRed!70, rounded corners=3pt, minimum width=2.35cm,
+             minimum height=8.5mm, align=center, fill=WaslaRed!8},
+  arr/.style={-{Latex}, WaslaNavy!80, thick}
+]
+  \node[st] (c) {created};
+  \node[st, right=1.1cm of c] (s) {streaming};
+  \node[st, right=1.1cm of s] (f) {finalizing};
+  \node[st, right=1.1cm of f] (d) {finished};
+  \node[er, below=1.0cm of s] (e) {error};
+
+  \draw[arr] (c) -- node[above, font=\scriptsize] {first audio} (s);
+  \draw[arr] (s) -- node[above, font=\scriptsize] {stop / DELETE} (f);
+  \draw[arr] (f) -- node[above, font=\scriptsize] {drain + punctuate} (d);
+  \draw[arr] (s) -- (e);
+  \draw[arr] (f) -- (e);
+\end{tikzpicture}
+\end{center}
+
+\texttt{appendAudioPcm16le} is a no-op once \texttt{status === finished}.
+\texttt{finalizeSession} is idempotent on \texttt{finished} and
+\texttt{error}.
+
+%==============================================================================
+\section{Test Console}
+\label{sec:ui}
+%==============================================================================
+
+Route: \texttt{/test} (\texttt{app/test/page.tsx} + client component
+\texttt{TestConsole.tsx}). In non-production the page may prefill
+\texttt{WASLA\_API\_KEY} from the server environment. Base URL and API key
+are persisted in \texttt{localStorage} keys \texttt{wasla.baseUrl} and
+\texttt{wasla.apiKey}.
+
+\subsection{Operator flow}
+\begin{enumerate}[leftmargin=*]
+  \item Enter API key; optionally override Base URL.
+  \item \textbf{Create session} $\rightarrow$ \texttt{POST /api/sessions}.
+  \item \textbf{Start mic} $\rightarrow$ WebSocket with subprotocols
+        \texttt{["wasla", apiKey]}, \texttt{getUserMedia},
+        \texttt{ScriptProcessor} (4096 frames), linear resample to 16\,kHz,
+        RMS gate, 25\,600-byte sends.
+  \item Watch partial text, segment list, and the LIBRAS player.
+  \item \textbf{Stop + finalize} flushes leftover PCM, sends
+        \texttt{stop}, and displays the final transcript.
+\end{enumerate}
+
+\subsection{Sign playback}
+Incoming \texttt{partial.segments[].signs} are enqueued with de-duplication
+keys \texttt{segmentIndex:signOffset:id}. Consecutive identical glosses
+are skipped. Clips play one at a time; \texttt{onEnded} / \texttt{onError}
+advances the queue. A text field posts to \texttt{/api/signs} so operators
+can trigger clips without speaking.
+
+The landing page (\texttt{/}) is a short index that links to the console.
+
+%==============================================================================
+\section{Demo Client}
+\label{sec:demo}
+%==============================================================================
+
+\texttt{scripts/demo-client.mjs} streams a raw PCM16LE file:
+
+\begin{lstlisting}[style=WaslaBash]
+export WASLA_API_KEY=...
+export WASLA_SESSION_ID=...   # from POST /api/sessions
+node scripts/demo-client.mjs path/to/audio.pcm
+\end{lstlisting}
+
+It sends 25\,600-byte Base64 chunks with a 150\,ms pacing delay, then
+\texttt{stop}. The API key is passed as an \texttt{x-api-key} header
+(Node \texttt{ws} supports this; browsers do not).
+
+%==============================================================================
+\section{Security Considerations}
+\label{sec:security}
+%==============================================================================
+
+\begin{enumerate}[leftmargin=*]
+  \item Separate \texttt{WASLA\_API\_KEY} from \texttt{DEEPGRAM\_API\_KEY}.
+  \item Terminate TLS at a reverse proxy; serve \texttt{wss://} in
+        production. The app does not terminate HTTPS itself.
+  \item Subprotocol keys can appear in proxies and browser DevTools.
+        Prefer header auth for non-browser clients.
+  \item Sign clip routes are unauthenticated. Do not expose the Node port
+        directly to the public internet without an allow-list or signed
+        URLs.
+  \item There is no server-side max session duration or max buffered
+        bytes. A hostile client can grow \texttt{session.buffer} until
+        memory is exhausted. Add limits before production traffic.
+  \item There is no rate limiting. Put per-key limits at the proxy.
+  \item \texttt{.env} must not be committed. The shipped
+        \texttt{.gitignore} ignores \texttt{.env*.local} but not a plain
+        \texttt{.env}; treat that as an operational risk.
+\end{enumerate}
+
+%==============================================================================
+\section{Deployment}
+\label{sec:deploy}
+%==============================================================================
+
+\subsection{Local}
+\begin{lstlisting}[style=WaslaBash]
+npm install
+# create .env with DEEPGRAM_API_KEY and WASLA_API_KEY
+npm run dev
+# open http://localhost:3000/test
+\end{lstlisting}
+
+\subsection{Production process}
+\begin{lstlisting}[style=WaslaBash]
+npm install
+npm run build
+NODE_ENV=production npm run start
+\end{lstlisting}
+\texttt{start} still runs the custom server (\texttt{tsx server.ts}). A
+plain \texttt{next start} would serve REST and pages but \textbf{would not}
+attach the WebSocket upgrade handler.
+
+\subsection{Reverse proxy checklist}
+\begin{itemize}[leftmargin=*]
+  \item Forward \texttt{Upgrade} and \texttt{Connection} for
+        \texttt{/api/stream}.
+  \item Raise idle timeouts for long-lived sockets.
+  \item Run a single replica, or introduce shared session state first.
+  \item Mount or copy \texttt{Dataset/} next to the working directory;
+        clip paths are resolved with \texttt{process.cwd()}.
+  \item Keep \texttt{vid1.mp4} / static files in \texttt{public/} if the
+        landing experience depends on them; the sign player uses
+        \texttt{/api/signs/clip/:id}, not \texttt{public/}.
+\end{itemize}
+
+\subsection{Pages Router shims}
+\texttt{pages/\_app.tsx} and \texttt{pages/\_document.tsx} exist so a
+custom-server error overlay has a valid document. The product UI is App
+Router. \texttt{\_document} forces \texttt{body \{ display: block \}} to
+avoid a blank page if client JS fails before Next removes its anti-FOUC
+style.
+
+%==============================================================================
+\section{Error Handling and Troubleshooting}
+\label{sec:errors}
+%==============================================================================
+
+\subsection{HTTP status map}
+\begin{center}
+\begin{tabular}{@{}llp{7.2cm}@{}}
+\toprule
+\textbf{Code} & \textbf{Where} & \textbf{Meaning} \\
+\midrule
+400 & sessions POST & Invalid JSON / Zod failure, or missing Deepgram key \\
+400 & signs POST & Missing \texttt{text} \\
+400 & WS upgrade & Missing \texttt{sessionId} \\
+401 & REST / WS & Bad or missing API key \\
+404 & sessions / clips & Unknown id \\
+416 & clip GET & Unsatisfiable \texttt{Range} \\
+500 & REST & Unconfigured API key or unhandled exception \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{WebSocket close codes}
+\begin{itemize}[leftmargin=*]
+  \item \texttt{1000} --- clean finalize after \texttt{stop}.
+  \item \texttt{1011} --- STT not configured, or finalize threw.
+\end{itemize}
+
+\subsection{Common failures}
+\begin{description}[style=nextline,leftmargin=*]
+  \item[WebSocket 401]
+    Key mismatch, or the browser omitted the \texttt{wasla} subprotocol
+    pair.
+  \item[Deepgram HTML / non-JSON]
+    Invalid or missing \texttt{DEEPGRAM\_API\_KEY}. The client surfaces
+    this as a session \texttt{error}.
+  \item[Unknown session in development]
+    Mitigated by \texttt{createSessionWithId} on connect. Prefer a single
+    \texttt{tsx server.ts} process; do not run a second
+    \texttt{next dev} alongside it.
+  \item[No LIBRAS clip]
+    Phrase is outside the alias table, or a weak alias appeared inside a
+    longer sentence. Use \texttt{POST /api/signs} to debug matching.
+  \item[Repeated short words]
+    Increase client VAD strictness, or accept the 8\,s echo window as the
+    current server guard.
+  \item[Blank \texttt{/test}]
+    Delete \texttt{.next} and restart the custom server.
+\end{description}
+
+%==============================================================================
+\section{Repository Layout}
+\label{sec:layout}
+%==============================================================================
+
+\begin{lstlisting}[style=WaslaBash]
+server.ts                      Custom Next.js + WebSocket server
+package.json                   wasla-speech-engine@0.1.0
+next.config.ts                 Dev origins, eslint-on-build skip
+tsconfig.json                  Strict TS, path alias @/*
+app/page.tsx                   Landing page
+app/layout.tsx                 Root layout (lang=pt-BR)
+app/test/page.tsx              Test Console server wrapper
+app/test/TestConsole.tsx       Browser streaming + LIBRAS UI
+app/api/health/route.ts        GET health
+app/api/sessions/route.ts      POST create, GET list
+app/api/sessions/[id]/route.ts GET one, DELETE finalize
+app/api/signs/route.ts         GET catalog, POST match
+app/api/signs/clip/[id]/route.ts  MP4 (Range-aware)
+src/lib/sessions.ts            Session registry + windowing
+src/lib/deepgram.ts            Nova-3 Listen client
+src/lib/signs.ts               Catalog + Portuguese matcher
+src/lib/auth.ts                REST + upgrade auth
+src/lib/wav.ts                 PCM16 -> WAV
+src/lib/punct.ts               Final punctuation
+Dataset/                       LIBRAS MP4 corpus
+scripts/demo-client.mjs        Headless PCM streamer
+pages/_app.tsx, _document.tsx  Custom-server document shims
+docs/                          This specification
+\end{lstlisting}
+
+%==============================================================================
+\section{Future Work}
+\label{sec:future}
+%==============================================================================
+
+\begin{itemize}[leftmargin=*]
+  \item Replace chunked Listen calls with Deepgram's live streaming API
+        for lower partial latency and better endpointing.
+  \item Persist sessions (Redis or Postgres) and support multiple Node
+        replicas.
+  \item Authenticate or sign clip URLs; add max-buffer and max-duration
+        limits.
+  \item Expand the alias table and add a versioned, auditable glossary
+        rather than a hardcoded \texttt{ALIASES} object.
+  \item Server-side VAD so non-browser clients do not pay for silent
+        windows.
+  \item Replace \texttt{ScriptProcessorNode} in the Test Console with
+        \texttt{AudioWorklet}.
+\end{itemize}
+
+\vfill
+\noindent\textcolor{WaslaMuted}{\small End of document. Compile twice with
+\texttt{pdflatex} so the table of contents and page references resolve.}
+
+\end{document}
