@@ -1,4 +1,4 @@
-## Wasla — Core Speech Engine & Streaming API
+## Waslaa — Core Speech Engine & Streaming API
 
 Real-time transcription service using **Next.js (Node runtime)** + **Deepgram Nova-3**.
 

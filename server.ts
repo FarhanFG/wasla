@@ -24,7 +24,14 @@ const hostname = process.env.HOSTNAME || "0.0.0.0";
 const app = next({ dev });
 const handle = app.getRequestHandler();
 
-const wss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({
+  noServer: true,
+  handleProtocols: (protocols) => {
+    if (protocols.has("wasla")) return "wasla";
+    const first = protocols.values().next().value;
+    return first || false;
+  }
+});
 
 function sendJson(ws: WebSocket, obj: unknown) {
   ws.send(JSON.stringify(obj));
@@ -78,7 +85,7 @@ wss.on(
       appendAudioPcm16le(session, buf);
 
       try {
-        const res = await maybeTranscribeNextSegment({ session, segmentMs: 800 });
+        const res = await maybeTranscribeNextSegment({ session, segmentMs: 1000 });
         if (res?.segments?.length) {
           sendJson(ws, {
             type: "partial",
