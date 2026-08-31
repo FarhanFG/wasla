@@ -5,7 +5,6 @@ dist
 *.log
 .cache
 
-.env
-.env*.local
+
 .vercel
 
