@@ -2,7 +2,7 @@ import fs from "node:fs";
 import process from "node:process";
 import WebSocket from "ws";
 
-const baseUrl = process.env.WASLA_BASE_URL || "ws://localhost:3000";
+const baseUrl = process.env.WASLA_BASE_URL || "ws://localhost:3001";
 const apiKey = process.env.WASLA_API_KEY || process.env.DEEPGRAM_API_KEY;
 const sessionId = process.env.WASLA_SESSION_ID;
 const pcmPath = process.argv[2];

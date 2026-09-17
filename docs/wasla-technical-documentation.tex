@@ -265,7 +265,7 @@ do not apply to this codebase.
         \texttt{npm run start} both execute \texttt{tsx server.ts}. REST
         and WebSocket share the same in-memory \texttt{Map}.
   \item \textbf{Listen address}: \texttt{HOSTNAME} (default
-        \texttt{0.0.0.0}) and \texttt{PORT} (default \texttt{3000}).
+        \texttt{0.0.0.0}) and \texttt{PORT} (default \texttt{3001}).
   \item \textbf{Development caveat}: Next.js may compile route handlers in
         a worker that does not share the WebSocket process map. The upgrade
         handler therefore calls \texttt{createSessionWithId(sessionId)} if
@@ -326,7 +326,7 @@ handlers also read \texttt{process.env} after that load.
 \texttt{DEEPGRAM\_API\_KEY} & Yes (STT) & Token for Deepgram Listen. \\
 \texttt{WASLA\_API\_KEY} & Strongly recommended & Client-facing key for REST and WS. \\
 \texttt{NODE\_ENV} & Optional & \texttt{production} switches \texttt{wsUrl} to \texttt{wss}. \\
-\texttt{PORT} & Optional & Listen port (default \texttt{3000}). \\
+\texttt{PORT} & Optional & Listen port (default \texttt{3001}). \\
 \texttt{HOSTNAME} & Optional & Bind address (default \texttt{0.0.0.0}). \\
 \bottomrule
 \end{tabular}
@@ -403,7 +403,7 @@ testing is the supported browser path.
 \label{sec:rest}
 %==============================================================================
 
-Base URL in development: \texttt{http://localhost:3000}.
+Base URL in development: \texttt{http://localhost:3001}.
 All JSON responses use \texttt{application/json}. Route handlers set
 \texttt{export const runtime = "nodejs"}.
 
@@ -940,7 +940,7 @@ It sends 25\,600-byte Base64 chunks with a 150\,ms pacing delay, then
 npm install
 # create .env with DEEPGRAM_API_KEY and WASLA_API_KEY
 npm run dev
-# open http://localhost:3000/test
+# open http://localhost:3001/test
 \end{lstlisting}
 
 \subsection{Production process}

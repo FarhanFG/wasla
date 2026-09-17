@@ -2,7 +2,7 @@ export default function Home() {
   return (
     <main style={{ maxWidth: 920, margin: "40px auto", padding: 16 }}>
       <h1 style={{ fontSize: 28, marginBottom: 8 }}>
-        Wasla — Core Speech Engine
+        Waslaa — Core Speech Engine
       </h1>
       <p style={{ color: "#444", lineHeight: 1.5 }}>
         This service exposes a real-time transcription API via REST + WebSocket.

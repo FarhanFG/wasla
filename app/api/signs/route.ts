@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { loadSignCatalog, matchSignsFromText } from "@/src/lib/signs";
+import { loadSignCatalog, matchSignsDetailed, labelPtForGloss } from "@/src/lib/signs";
 
 export const runtime = "nodejs";
 
@@ -10,6 +10,7 @@ export async function GET() {
     signs: catalog.map((s) => ({
       id: s.id,
       gloss: s.gloss,
+      labelPt: labelPtForGloss(s.gloss),
       category: s.category,
       src: `/api/signs/clip/${encodeURIComponent(s.id)}`
     }))
@@ -20,6 +21,12 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => null)) as { text?: string } | null;
   const text = body?.text?.trim() || "";
   if (!text) return NextResponse.json({ error: "Missing text" }, { status: 400 });
-  const signs = await matchSignsFromText(text);
-  return NextResponse.json({ text, signs });
+  const attempt = await matchSignsDetailed(text);
+  return NextResponse.json({
+    text: attempt.original,
+    repaired: attempt.repaired,
+    signs: attempt.signs,
+    unmatched: attempt.unmatched,
+    ok: attempt.ok
+  });
 }

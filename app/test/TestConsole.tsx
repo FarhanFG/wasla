@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 type SignClip = {
   id: string;
   gloss: string;
+  labelPt?: string;
   detected: string;
   src: string;
   category: string;
@@ -17,6 +18,27 @@ type Segment = {
   text: string;
   isFinal: boolean;
   signs?: SignClip[];
+  repaired?: string;
+  unmatched?: string[];
+  matched?: boolean;
+};
+
+type CatalogSign = {
+  id: string;
+  gloss: string;
+  labelPt?: string;
+  category: string;
+  src: string;
+};
+
+type MatchLogRow = {
+  ts: string;
+  source: "speech" | "typed";
+  transcript: string;
+  repaired?: string;
+  matched: string;
+  unmatched: string;
+  ok: boolean;
 };
 
 type WsMsg =
@@ -40,20 +62,24 @@ type WsMsg =
 function statusLabel(status: string) {
   switch (status) {
     case "idle":
-      return "Idle";
+      return "Parado";
     case "creating":
-      return "Creating session";
+      return "Criando sessão";
     case "ready":
-      return "Ready";
+      return "Pronto";
     case "streaming":
-      return "Listening";
+      return "Ouvindo";
     case "stopping":
-      return "Finalizing";
+      return "Finalizando";
     case "error":
-      return "Error";
+      return "Erro";
     default:
       return status;
   }
+}
+
+function signName(sign: SignClip) {
+  return sign.labelPt || sign.gloss;
 }
 
 function statusColor(status: string) {
@@ -147,6 +173,8 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
   const [playedSigns, setPlayedSigns] = useState<SignClip[]>([]);
   const [tryPhrase, setTryPhrase] = useState("");
   const [playNonce, setPlayNonce] = useState(0);
+  const [matchLog, setMatchLog] = useState<MatchLogRow[]>([]);
+  const [catalog, setCatalog] = useState<CatalogSign[]>([]);
   const signQueueRef = useRef<SignClip[]>([]);
   const playingRef = useRef(false);
   const seenSignKeysRef = useRef<Set<string>>(new Set());
@@ -165,7 +193,7 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
   const resolvedBaseUrl = useMemo(() => {
     if (baseUrl.trim()) return baseUrl.trim().replace(/\/+$/, "");
     if (typeof window !== "undefined") return window.location.origin;
-    return "http://localhost:3000";
+    return "http://localhost:3001";
   }, [baseUrl]);
 
   useEffect(() => {
@@ -186,6 +214,24 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
     if (apiKey) window.localStorage.setItem("wasla.apiKey", apiKey);
   }, [apiKey]);
 
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${resolvedBaseUrl}/api/signs`)
+      .then((res) => readJson<{ signs?: CatalogSign[] }>(res))
+      .then((json) => {
+        if (!cancelled && json.signs) setCatalog(json.signs);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [resolvedBaseUrl]);
+
+  function appendMatchLog(row: Omit<MatchLogRow, "ts">) {
+    const ts = new Date().toISOString().slice(11, 19);
+    setMatchLog((prev) => [{ ts, ...row }, ...prev].slice(0, 400));
+  }
+
   function playNextSign() {
     if (playingRef.current) return;
     const next = signQueueRef.current.shift();
@@ -202,7 +248,7 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
     currentSignRef.current = next;
     setCurrentSign(next);
     setPlayedSigns((prev) => [...prev, next].slice(-24));
-    log(`Playing sign: ${next.gloss} ← “${next.detected}”`);
+    log(`Playing sign: ${signName(next)} ← “${next.detected}”`);
   }
 
   function enqueueSigns(segments: Segment[] | undefined) {
@@ -238,6 +284,21 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
     playNextSign();
   }
 
+  function recordSegments(segments: Segment[] | undefined, source: "speech" | "typed") {
+    if (!segments?.length) return;
+    for (const seg of segments) {
+      if (!seg.text?.trim()) continue;
+      appendMatchLog({
+        source,
+        transcript: seg.text,
+        repaired: seg.repaired,
+        matched: (seg.signs || []).map((s) => `${signName(s)} ← ${s.detected}`).join("; ") || "—",
+        unmatched: (seg.unmatched || []).join(" ") || "—",
+        ok: Boolean(seg.signs?.length || seg.matched)
+      });
+    }
+  }
+
   function enqueueClips(clips: SignClip[], source: string) {
     if (!clips.length) return;
     const incoming = clips.filter((sign, i) => {
@@ -262,11 +323,25 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ text })
       });
-      const json = await readJson<{ error?: string; signs?: SignClip[] }>(res);
+      const json = await readJson<{
+        error?: string;
+        signs?: SignClip[];
+        repaired?: string;
+        unmatched?: string[];
+        ok?: boolean;
+      }>(res);
       if (!res.ok) throw new Error(json.error || `Match failed (${res.status})`);
+      appendMatchLog({
+        source: "typed",
+        transcript: text,
+        repaired: json.repaired,
+        matched: (json.signs || []).map((s) => `${signName(s)} ← ${s.detected}`).join("; ") || "—",
+        unmatched: (json.unmatched || []).join(" ") || "—",
+        ok: Boolean(json.signs?.length)
+      });
       if (!json.signs?.length) {
-        log(`No Dataset clip for “${text}”`);
-        setError(`No Dataset clip for “${text}”.`);
+        log(`Sem clipe no Dataset para “${text}”`);
+        setError(`Sem clipe no Dataset para “${text}”.`);
         return;
       }
       enqueueClips(json.signs, `typed-${Date.now()}`);
@@ -285,6 +360,7 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
     setCurrentSign(null);
     setSignQueue([]);
     setPlayedSigns([]);
+    setMatchLog([]);
   }
 
   function log(line: string) {
@@ -295,7 +371,7 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
     setError(null);
     if (!apiKey.trim()) {
       setStatus("error");
-      setError("Set API key (x-api-key) to your WASLA_API_KEY from .env, then create a session.");
+    setError("Informe a chave de API (x-api-key) do WASLA_API_KEY.");
       return;
     }
     setStatus("creating");
@@ -334,149 +410,84 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
     }
   }
 
-  function connectWs(targetSessionId: string) {
-      const wsUrl = `${resolvedBaseUrl.replace(/^http/, "ws")}/api/stream?sessionId=${encodeURIComponent(
-      targetSessionId
-    )}`;
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
-
-    ws.onopen = () => {
-      log("WebSocket connected");
-    };
-    ws.onmessage = (ev) => {
-      let msg: WsMsg;
-      try {
-        msg = JSON.parse(String(ev.data));
-      } catch {
-        return;
-      }
-      if (msg.type === "error") {
-        setError(msg.error);
-        setStatus("error");
-        log(`WS error: ${msg.error}`);
-        return;
-      }
-      if (msg.type === "ready") {
-        log(`WS ready for session ${msg.sessionId}`);
-        return;
-      }
-      if (msg.type === "partial") {
-        setPartialText(msg.text || "");
-        enqueueSigns(msg.segments);
-        setSegments((prev) => {
-          const next = [...prev];
-          for (const s of msg.segments || []) next.push(s);
-          return next;
-        });
-        return;
-      }
-        if (msg.type === "final") {
-          setFinalText(msg.text || "");
-          setSegments(msg.segments || []);
-          setStatus("ready");
-          log("Final received; stream stopped");
-          return;
-        }
-    };
-    ws.onerror = () => {
-      setError("WebSocket error");
-      setStatus("error");
-    };
-    ws.onclose = () => {
-      log("WebSocket closed");
-    };
-
-    // Browser WebSocket cannot set custom headers; send API key via subprotocol fallback:
-    // We instead rely on same-origin testing. If you need cross-origin, run this UI on the same host.
-    // (Server enforces x-api-key on upgrade; same-origin is easiest.)
-    return ws;
-  }
-
   async function startStreaming() {
     setError(null);
     if (!apiKey) {
-      setError("Set API key (x-api-key).");
+      setError("Informe a chave de API (x-api-key).");
       return;
     }
     if (!sessionId) {
-      setError("Create a session first.");
+      setError("Crie uma sessão primeiro.");
       return;
     }
 
-    // Important: Browser WS cannot send headers; for local same-origin testing,
-    // set WASLA_API_KEY on server to empty? No—keep auth. We'll pass key via query param.
-    // We already implemented header auth server-side; so we also support bearer in query here by appending ?apiKey=...
-    // However, server currently does not read apiKey from query.
-    // To keep this UI working with auth enabled, we run UI same-origin and instruct using reverse proxy.
-    // For now: if same-origin, your server can allow an empty WASLA_API_KEY, but that's not recommended.
-    // We'll implement a safer approach by switching WS auth to accept Sec-WebSocket-Protocol with key.
-
     setStatus("streaming");
-    log("Starting microphone…");
+    log("Iniciando microfone…");
 
     try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          noiseSuppression: true,
+          echoCancellation: true,
+          autoGainControl: true
+        }
+      });
+      mediaStreamRef.current = stream;
+
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const audioCtx = new AudioCtx();
+      audioCtxRef.current = audioCtx;
+      if (audioCtx.state === "suspended") await audioCtx.resume();
+
       const wsUrl = `${resolvedBaseUrl.replace(/^http/, "ws")}/api/stream?sessionId=${encodeURIComponent(
         sessionId
       )}`;
-      const ws = new WebSocket(wsUrl, ["wasla", apiKey]);
+      const ws = new WebSocket(wsUrl, ["wasla", apiKey.trim()]);
       wsRef.current = ws;
 
+      const source = audioCtx.createMediaStreamSource(stream);
+      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      processorRef.current = processor;
+      const inRate = audioCtx.sampleRate;
+      const outRate = 16000;
+      const targetChunkBytes = 32000;
+      const vadRmsThreshold = 0.004;
+      const vadHangoverFrames = 12;
+
+      processor.onaudioprocess = (ev) => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+        const rms = Math.sqrt(sumSq / Math.max(1, input.length));
+        if (rms >= vadRmsThreshold) {
+          vadHangoverRef.current = vadHangoverFrames;
+        } else if (vadHangoverRef.current > 0) {
+          vadHangoverRef.current -= 1;
+        } else {
+          return;
+        }
+
+        const resampled = resampleLinearMono(input, inRate, outRate);
+        const pcm16 = floatTo16BitPCM(resampled);
+        const bytes = new Uint8Array(pcm16.buffer);
+        const prev = pcmQueueRef.current;
+        const merged = new Uint8Array(prev.length + bytes.length);
+        merged.set(prev, 0);
+        merged.set(bytes, prev.length);
+        pcmQueueRef.current = merged;
+
+        while (pcmQueueRef.current.length >= targetChunkBytes) {
+          const chunk = pcmQueueRef.current.subarray(0, targetChunkBytes);
+          pcmQueueRef.current = pcmQueueRef.current.subarray(targetChunkBytes);
+          ws.send(JSON.stringify({ type: "audio", data: bytesToBase64(chunk) }));
+        }
+      };
+
       ws.onopen = async () => {
-        log("WebSocket connected");
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: { channelCount: 1, noiseSuppression: true, echoCancellation: true }
-        });
-        mediaStreamRef.current = stream;
-
-        const audioCtx = new AudioContext();
-        audioCtxRef.current = audioCtx;
-        const source = audioCtx.createMediaStreamSource(stream);
-
-        // ScriptProcessor is deprecated but works well for a test console.
-        const processor = audioCtx.createScriptProcessor(4096, 1, 1);
-        processorRef.current = processor;
-
-        const inRate = audioCtx.sampleRate;
-        const outRate = 16000;
-        const targetChunkBytes = 25600; // ~800ms @ 16kHz mono PCM16
-        const vadRmsThreshold = 0.01; // simple noise gate
-        const vadHangoverFrames = 6; // keep ~6 callbacks after speech (~6 * 4096/inRate sec)
-
-        processor.onaudioprocess = (ev) => {
-          if (ws.readyState !== WebSocket.OPEN) return;
-          const input = ev.inputBuffer.getChannelData(0);
-
-          // VAD-lite: if the buffer is basically silence, don't send it to the model.
-          // This reduces "polite word" hallucinations (e.g. "gracias") on low-signal audio.
-          let sumSq = 0;
-          for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
-          const rms = Math.sqrt(sumSq / Math.max(1, input.length));
-          if (rms >= vadRmsThreshold) {
-            vadHangoverRef.current = vadHangoverFrames;
-          } else if (vadHangoverRef.current > 0) {
-            vadHangoverRef.current -= 1;
-          } else {
-            return;
-          }
-
-          const resampled = resampleLinearMono(input, inRate, outRate);
-          const pcm16 = floatTo16BitPCM(resampled);
-          const bytes = new Uint8Array(pcm16.buffer);
-
-          const prev = pcmQueueRef.current;
-          const merged = new Uint8Array(prev.length + bytes.length);
-          merged.set(prev, 0);
-          merged.set(bytes, prev.length);
-          pcmQueueRef.current = merged;
-
-          while (pcmQueueRef.current.length >= targetChunkBytes) {
-            const chunk = pcmQueueRef.current.subarray(0, targetChunkBytes);
-            pcmQueueRef.current = pcmQueueRef.current.subarray(targetChunkBytes);
-            ws.send(JSON.stringify({ type: "audio", data: bytesToBase64(chunk) }));
-          }
-        };
-
+        log("WebSocket conectado — pode falar");
+        if (audioCtx.state === "suspended") await audioCtx.resume();
         source.connect(processor);
         processor.connect(audioCtx.destination);
       };
@@ -495,12 +506,13 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
           return;
         }
         if (msg.type === "ready") {
-          log(`WS ready`);
+          log("Sessão pronta para áudio");
           return;
         }
         if (msg.type === "partial") {
           setPartialText(msg.text || "");
           enqueueSigns(msg.segments);
+          recordSegments(msg.segments, "speech");
           setSegments((prev) => {
             const next = [...prev];
             for (const s of msg.segments || []) next.push(s);
@@ -512,21 +524,51 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
           setFinalText(msg.text || "");
           setSegments(msg.segments || []);
           setStatus("ready");
-          log("Final received; stream stopped");
+          log("Transcrição final recebida");
         }
       };
 
       ws.onerror = () => {
-        setError("WebSocket error");
+        setError("Erro de WebSocket");
         setStatus("error");
       };
       ws.onclose = () => {
-        log("WebSocket closed");
+        log("WebSocket fechado");
       };
     } catch (e) {
+      mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
       setStatus("error");
       setError(e instanceof Error ? e.message : String(e));
     }
+  }
+
+  function replaySegment(seg: Segment) {
+    if (!seg.signs?.length) return;
+    enqueueClips(seg.signs, `replay-${seg.index}-${Date.now()}`);
+  }
+
+  function exportMatchLog() {
+    const hits = matchLog.filter((r) => r.ok).length;
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      sessionId,
+      totals: {
+        attempts: matchLog.length,
+        successful: hits,
+        failed: matchLog.length - hits,
+        signsPlayed: playedSigns.length,
+        catalogCoverage: new Set(playedSigns.map((s) => s.id)).size
+      },
+      log: matchLog
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `waslaa-session-${sessionId || "log"}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   async function stopStreaming() {
@@ -563,6 +605,9 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
   const canStart = status === "ready" && !!sessionId;
   const canStop = status === "streaming";
   const pill = statusColor(status);
+  const successful = matchLog.filter((r) => r.ok).length;
+  const failed = matchLog.length - successful;
+  const uniquePlayed = new Set(playedSigns.map((s) => s.id));
 
   return (
     <main
@@ -602,7 +647,7 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
                 }}
               />
               <h1 style={{ fontSize: 18, margin: 0, letterSpacing: 0.2 }}>
-                Wasla AI
+                Waslaa
               </h1>
               <span
                 style={{
@@ -647,42 +692,22 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
           border: "1px solid rgba(148,163,184,0.18)",
           borderRadius: 16,
           padding: 14,
-          background: "rgba(15,23,42,0.55)",
-          backdropFilter: "blur(10px)"
+          background: "rgba(15,23,42,0.55)"
         }}
       >
-        <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-          <div>
-            <div style={{ fontWeight: 700, marginBottom: 4 }}>LIBRAS clip</div>
-            <div style={{ fontSize: 12, color: "rgba(226,232,240,0.70)" }}>
-              Detected Portuguese word/phrase → matching Dataset video
-            </div>
-          </div>
-          <div style={{ fontSize: 12, color: "rgba(226,232,240,0.70)", textAlign: "right" }}>
-            {currentSign ? (
-              <>
-                Playing <b style={{ color: "rgba(226,232,240,0.95)" }}>{currentSign.gloss}</b>
-                <div>
-                  heard “{currentSign.detected}” · {currentSign.category}
-                </div>
-              </>
-            ) : (
-              "Waiting for a matching sign…"
-            )}
-          </div>
-        </div>
-
-        <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+        <div style={{ fontWeight: 700, marginBottom: 6 }}>Como usar</div>
+        <ol style={{ margin: 0, paddingLeft: 18, fontSize: 13, color: "rgba(226,232,240,0.82)", lineHeight: 1.65 }}>
+          <li>Crie a sessão</li>
+          <li>Inicie o microfone</li>
+          <li>Fale em português — não é preciso atualizar a página</li>
+        </ol>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 10, marginTop: 12 }}>
           <input
-            value={tryPhrase}
-            onChange={(e) => setTryPhrase(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") playTypedPhrase();
-            }}
-            placeholder="Try a phrase: olá, obrigado, água…"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder="Chave de API (WASLA_API_KEY)"
             style={{
-              flex: 1,
-              minWidth: 180,
+              width: "100%",
               padding: "10px 12px",
               borderRadius: 12,
               border: "1px solid rgba(148,163,184,0.18)",
@@ -691,32 +716,315 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
               outline: "none"
             }}
           />
+          <input
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+            placeholder="URL base (opcional)"
+            style={{
+              width: "100%",
+              padding: "10px 12px",
+              borderRadius: 12,
+              border: "1px solid rgba(148,163,184,0.18)",
+              background: "rgba(2,6,23,0.35)",
+              color: "rgba(226,232,240,0.92)",
+              outline: "none"
+            }}
+          />
+          <span
+            style={{
+              fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+              fontSize: 12,
+              padding: "10px 12px",
+              borderRadius: 12,
+              border: "1px solid rgba(148,163,184,0.18)",
+              background: "rgba(2,6,23,0.45)",
+              color: "rgba(226,232,240,0.9)",
+              whiteSpace: "nowrap"
+            }}
+          >
+            {sessionId ? sessionId.slice(0, 8) : "sem sessão"}
+          </span>
+        </div>
+        <div style={{ display: "flex", gap: 10, marginTop: 12, flexWrap: "wrap", alignItems: "center" }}>
           <button
-            onClick={playTypedPhrase}
+            disabled={!canCreate}
+            onClick={createSession}
             style={{
               padding: "10px 12px",
               borderRadius: 12,
               border: "1px solid rgba(148,163,184,0.18)",
-              background: "rgba(59,130,246,0.95)",
+              background: canCreate ? "rgba(59,130,246,0.95)" : "rgba(148,163,184,0.25)",
               color: "#fff",
-              cursor: "pointer",
+              cursor: canCreate ? "pointer" : "not-allowed",
               fontWeight: 700
             }}
           >
-            Play clip
+            Criar sessão
+          </button>
+          <button
+            disabled={!canStart}
+            onClick={startStreaming}
+            style={{
+              padding: "10px 12px",
+              borderRadius: 12,
+              border: "1px solid rgba(148,163,184,0.18)",
+              background: canStart ? "rgba(16,185,129,0.95)" : "rgba(148,163,184,0.25)",
+              color: "#06281f",
+              cursor: canStart ? "pointer" : "not-allowed",
+              fontWeight: 800
+            }}
+          >
+            Iniciar microfone
+          </button>
+          <button
+            disabled={!canStop}
+            onClick={stopStreaming}
+            style={{
+              padding: "10px 12px",
+              borderRadius: 12,
+              border: "1px solid rgba(148,163,184,0.18)",
+              background: canStop ? "rgba(239,68,68,0.95)" : "rgba(148,163,184,0.25)",
+              color: "#fff",
+              cursor: canStop ? "pointer" : "not-allowed",
+              fontWeight: 700
+            }}
+          >
+            Parar e finalizar
+          </button>
+          <button
+            onClick={exportMatchLog}
+            style={{
+              padding: "10px 12px",
+              borderRadius: 12,
+              border: "1px solid rgba(148,163,184,0.18)",
+              background: "rgba(15,23,42,0.55)",
+              color: "#e5e7eb",
+              cursor: "pointer",
+              fontWeight: 600
+            }}
+          >
+            Exportar log
           </button>
         </div>
-
-        <div
-          style={{
-            marginTop: 12,
-            display: "grid",
-            gridTemplateColumns: "minmax(0, 1.3fr) minmax(220px, 0.7fr)",
-            gap: 12
-          }}
-        >
+        {error ? (
           <div
             style={{
+              marginTop: 10,
+              color: "#fecaca",
+              background: "rgba(239,68,68,0.12)",
+              border: "1px solid rgba(239,68,68,0.25)",
+              padding: "10px 12px",
+              borderRadius: 12
+            }}
+          >
+            <b>Erro:</b> {error}
+          </div>
+        ) : null}
+      </section>
+
+      <div
+        style={{
+          marginTop: 12,
+          display: "grid",
+          gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+          gap: 8,
+          fontSize: 12
+        }}
+      >
+        {[
+          ["Tentativas", String(matchLog.length)],
+          ["Acertos", String(successful)],
+          ["Falhas", String(failed)],
+          ["Sinais / catálogo", `${uniquePlayed.size}/${catalog.length || "—"}`]
+        ].map(([label, value]) => (
+          <div
+            key={label}
+            style={{
+              border: "1px solid rgba(148,163,184,0.18)",
+              borderRadius: 12,
+              padding: "10px 12px",
+              background: "rgba(15,23,42,0.55)"
+            }}
+          >
+            <div style={{ color: "rgba(226,232,240,0.65)" }}>{label}</div>
+            <div style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>{value}</div>
+          </div>
+        ))}
+      </div>
+
+      <div
+        style={{
+          marginTop: 14,
+          display: "grid",
+          gridTemplateColumns: "1fr 1fr",
+          gap: 14
+        }}
+      >
+        <section
+          style={{
+            border: "1px solid rgba(148,163,184,0.18)",
+            borderRadius: 16,
+            padding: 14,
+            background: "rgba(15,23,42,0.55)"
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
+            <div>
+              <div style={{ fontWeight: 700, marginBottom: 4 }}>Transcrição</div>
+              <div style={{ fontSize: 12, color: "rgba(226,232,240,0.70)" }}>
+                Texto em tempo real. Use Reproduzir para ver o sinal de novo.
+              </div>
+            </div>
+            <div style={{ fontSize: 12, color: "rgba(226,232,240,0.70)" }}>
+              Segmentos: <b style={{ color: "rgba(226,232,240,0.92)" }}>{segments.length}</b>
+            </div>
+          </div>
+          <div style={{ fontSize: 12, color: "rgba(226,232,240,0.70)", marginTop: 12, marginBottom: 6 }}>
+            Parcial
+          </div>
+          <div
+            style={{
+              minHeight: 64,
+              whiteSpace: "pre-wrap",
+              border: "1px solid rgba(148,163,184,0.18)",
+              borderRadius: 14,
+              padding: 12,
+              background: "rgba(2,6,23,0.35)",
+              lineHeight: 1.55
+            }}
+          >
+            {partialText || "—"}
+          </div>
+          <div style={{ fontSize: 12, color: "rgba(226,232,240,0.70)", marginTop: 10, marginBottom: 6 }}>
+            Final
+          </div>
+          <div
+            style={{
+              minHeight: 48,
+              whiteSpace: "pre-wrap",
+              border: "1px solid rgba(148,163,184,0.18)",
+              borderRadius: 14,
+              padding: 12,
+              background: "rgba(2,6,23,0.35)",
+              lineHeight: 1.55
+            }}
+          >
+            {finalText || "—"}
+          </div>
+          <div style={{ maxHeight: 220, overflow: "auto", marginTop: 10, display: "grid", gap: 8 }}>
+            {segments.length === 0 ? (
+              <div style={{ color: "rgba(226,232,240,0.55)", fontSize: 13 }}>—</div>
+            ) : (
+              segments.map((s) => (
+                <div
+                  key={`${s.index}-${s.startMs}-${s.endMs}`}
+                  style={{
+                    border: "1px solid rgba(148,163,184,0.14)",
+                    background: "rgba(2,6,23,0.35)",
+                    borderRadius: 12,
+                    padding: "8px 10px"
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
+                    <span style={{ fontSize: 12, color: "rgba(226,232,240,0.70)" }}>
+                      #{s.index} · {fmtMs(s.startMs)} → {fmtMs(s.endMs)}
+                    </span>
+                    {s.signs?.length ? (
+                      <button
+                        onClick={() => replaySegment(s)}
+                        style={{
+                          fontSize: 12,
+                          padding: "4px 8px",
+                          borderRadius: 999,
+                          border: "1px solid rgba(148,163,184,0.25)",
+                          background: "rgba(59,130,246,0.25)",
+                          color: "#dbeafe",
+                          cursor: "pointer"
+                        }}
+                      >
+                        Reproduzir
+                      </button>
+                    ) : (
+                      <span style={{ fontSize: 12, color: "rgba(248,113,113,0.9)" }}>sem sinal</span>
+                    )}
+                  </div>
+                  <div style={{ marginTop: 4 }}>{s.text}</div>
+                  {s.signs?.length ? (
+                    <div style={{ fontSize: 12, color: "rgba(226,232,240,0.65)", marginTop: 4 }}>
+                      {s.signs.map((sign) => `${signName(sign)} ← “${sign.detected}”`).join(" · ")}
+                    </div>
+                  ) : null}
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+
+        <section
+          style={{
+            border: "1px solid rgba(148,163,184,0.18)",
+            borderRadius: 16,
+            padding: 14,
+            background: "rgba(15,23,42,0.55)"
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+            <div>
+              <div style={{ fontWeight: 700, marginBottom: 4 }}>Clipe LIBRAS</div>
+              <div style={{ fontSize: 12, color: "rgba(226,232,240,0.70)" }}>
+                Palavra em português → vídeo do Dataset
+              </div>
+            </div>
+            <div style={{ fontSize: 12, color: "rgba(226,232,240,0.70)", textAlign: "right" }}>
+              {currentSign ? (
+                <>
+                  Tocando <b style={{ color: "rgba(226,232,240,0.95)" }}>{signName(currentSign)}</b>
+                  <div>
+                    ouvido “{currentSign.detected}” · {currentSign.category}
+                  </div>
+                </>
+              ) : (
+                "Aguardando um sinal correspondente…"
+              )}
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+            <input
+              value={tryPhrase}
+              onChange={(e) => setTryPhrase(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") playTypedPhrase();
+              }}
+              placeholder="Testar frase: olá, obrigado, água…"
+              style={{
+                flex: 1,
+                minWidth: 160,
+                padding: "10px 12px",
+                borderRadius: 12,
+                border: "1px solid rgba(148,163,184,0.18)",
+                background: "rgba(2,6,23,0.35)",
+                color: "rgba(226,232,240,0.92)",
+                outline: "none"
+              }}
+            />
+            <button
+              onClick={playTypedPhrase}
+              style={{
+                padding: "10px 12px",
+                borderRadius: 12,
+                border: "1px solid rgba(148,163,184,0.18)",
+                background: "rgba(59,130,246,0.95)",
+                color: "#fff",
+                cursor: "pointer",
+                fontWeight: 700
+              }}
+            >
+              Gerar
+            </button>
+          </div>
+          <div
+            style={{
+              marginTop: 12,
               position: "relative",
               aspectRatio: "16 / 9",
               borderRadius: 14,
@@ -742,7 +1050,7 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
                 onError={() => {
                   if (endedLockRef.current) return;
                   endedLockRef.current = true;
-                  log(`Sign clip missing: ${currentSign.gloss}`);
+                  log(`Clipe ausente: ${signName(currentSign)}`);
                   playingRef.current = false;
                   playNextSign();
                 }}
@@ -766,282 +1074,31 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
                   textAlign: "center"
                 }}
               >
-                Speak Portuguese (olá, obrigado, água, ajuda…) to play the Dataset clip.
+                Fale em português (olá, obrigado, água, ajuda…) para reproduzir o clipe.
               </div>
             )}
           </div>
-
-          <div>
-            <div style={{ fontSize: 12, color: "rgba(226,232,240,0.70)", marginBottom: 6 }}>
-              Queue ({signQueue.length})
-            </div>
-            <div style={{ maxHeight: 220, overflow: "auto", display: "grid", gap: 6 }}>
-              {signQueue.length === 0 ? (
-                <div style={{ color: "rgba(226,232,240,0.55)", fontSize: 13 }}>—</div>
-              ) : (
-                signQueue.map((s, i) => (
-                  <div
-                    key={`${s.id}-q-${i}`}
-                    style={{
-                      padding: "8px 10px",
-                      borderRadius: 10,
-                      border: "1px solid rgba(148,163,184,0.14)",
-                      background: "rgba(2,6,23,0.35)",
-                      fontSize: 13
-                    }}
-                  >
-                    <b>{s.gloss}</b>
-                    <div style={{ color: "rgba(226,232,240,0.65)", fontSize: 12 }}>
-                      “{s.detected}”
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-            <div style={{ fontSize: 12, color: "rgba(226,232,240,0.70)", margin: "10px 0 6px" }}>
-              Played
-            </div>
-            <div style={{ maxHeight: 120, overflow: "auto", display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {playedSigns.length === 0 ? (
-                <span style={{ color: "rgba(226,232,240,0.55)", fontSize: 13 }}>—</span>
-              ) : (
-                playedSigns.map((s, i) => (
-                  <span
-                    key={`${s.id}-p-${i}`}
-                    style={{
-                      fontSize: 12,
-                      padding: "4px 8px",
-                      borderRadius: 999,
-                      border: "1px solid rgba(148,163,184,0.18)",
-                      color: "rgba(226,232,240,0.9)"
-                    }}
-                  >
-                    {s.gloss}
-                  </span>
-                ))
-              )}
-            </div>
+          <div style={{ fontSize: 12, color: "rgba(226,232,240,0.70)", margin: "10px 0 6px" }}>
+            Fila ({signQueue.length})
           </div>
-        </div>
-      </section>
-
-      <div
-        style={{
-          marginTop: 16,
-          display: "grid",
-          gridTemplateColumns: "1.1fr 0.9fr",
-          gap: 14
-        }}
-      >
-        <section
-          style={{
-            border: "1px solid rgba(148,163,184,0.18)",
-            borderRadius: 16,
-            padding: 14,
-            background: "rgba(15,23,42,0.55)",
-            backdropFilter: "blur(10px)"
-          }}
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
-            <div>
-              <div style={{ fontWeight: 700, marginBottom: 4 }}>Connection</div>
-              <div style={{ fontSize: 12, color: "rgba(226,232,240,0.70)" }}>
-                API key + session, then start the mic.
-              </div>
-            </div>
-            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-              <span style={{ fontSize: 12, color: "rgba(226,232,240,0.70)" }}>
-                Session:
-              </span>
-              <span
-                style={{
-                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-                  fontSize: 12,
-                  padding: "6px 10px",
-                  borderRadius: 999,
-                  border: "1px solid rgba(148,163,184,0.18)",
-                  background: "rgba(2,6,23,0.45)",
-                  color: "rgba(226,232,240,0.9)"
-                }}
-              >
-                {sessionId || "—"}
-              </span>
-            </div>
-          </div>
-
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 12 }}>
-            <div>
-              <label style={{ display: "block", fontSize: 12, color: "rgba(226,232,240,0.70)" }}>
-                Base URL (optional)
-              </label>
-          <input
-            value={baseUrl}
-            onChange={(e) => setBaseUrl(e.target.value)}
-            placeholder="http://localhost:3000"
-            style={{
-              width: "100%",
-              padding: "10px 12px",
-              borderRadius: 12,
-              border: "1px solid rgba(148,163,184,0.18)",
-              background: "rgba(2,6,23,0.35)",
-              color: "rgba(226,232,240,0.92)",
-              outline: "none"
-            }}
-          />
-            </div>
-            <div>
-              <label style={{ display: "block", fontSize: 12, color: "rgba(226,232,240,0.70)" }}>
-                API Key (x-api-key)
-              </label>
-          <input
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            placeholder="WASLA_API_KEY"
-            style={{
-              width: "100%",
-              padding: "10px 12px",
-              borderRadius: 12,
-              border: "1px solid rgba(148,163,184,0.18)",
-              background: "rgba(2,6,23,0.35)",
-              color: "rgba(226,232,240,0.92)",
-              outline: "none"
-            }}
-          />
-            </div>
-          </div>
-
-          <div style={{ display: "flex", gap: 10, marginTop: 12, flexWrap: "wrap" }}>
-            <button
-              disabled={!canCreate}
-              onClick={createSession}
-              style={{
-                padding: "10px 12px",
-                borderRadius: 12,
-                border: "1px solid rgba(148,163,184,0.18)",
-                background: canCreate ? "rgba(59,130,246,0.95)" : "rgba(148,163,184,0.25)",
-                color: "#fff",
-                cursor: canCreate ? "pointer" : "not-allowed",
-                fontWeight: 700
-              }}
-            >
-              Create session
-            </button>
-            <button
-              disabled={!canStart}
-              onClick={startStreaming}
-              style={{
-                padding: "10px 12px",
-                borderRadius: 12,
-                border: "1px solid rgba(148,163,184,0.18)",
-                background: canStart ? "rgba(16,185,129,0.95)" : "rgba(148,163,184,0.25)",
-                color: "#06281f",
-                cursor: canStart ? "pointer" : "not-allowed",
-                fontWeight: 800
-              }}
-            >
-              Start mic
-            </button>
-            <button
-              disabled={!canStop}
-              onClick={stopStreaming}
-              style={{
-                padding: "10px 12px",
-                borderRadius: 12,
-                border: "1px solid rgba(148,163,184,0.18)",
-                background: canStop ? "rgba(239,68,68,0.95)" : "rgba(148,163,184,0.25)",
-                color: "#fff",
-                cursor: canStop ? "pointer" : "not-allowed",
-                fontWeight: 700
-              }}
-            >
-              Stop + finalize
-            </button>
-          </div>
-
-          <div style={{ marginTop: 12, fontSize: 13, color: "rgba(226,232,240,0.86)" }}>
-            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-              <span>
-                <b>Status:</b> {statusLabel(status)}
-              </span>
-              <span style={{ color: "rgba(226,232,240,0.70)" }}>
-                <b>Base:</b> {resolvedBaseUrl}
-              </span>
-              <span style={{ color: "rgba(226,232,240,0.70)" }}>
-                <b>Audio:</b> 16kHz mono PCM16LE, chunked ~800ms
-              </span>
-            </div>
-            {error ? (
-              <div
-                style={{
-                  marginTop: 10,
-                  color: "#fecaca",
-                  background: "rgba(239,68,68,0.12)",
-                  border: "1px solid rgba(239,68,68,0.25)",
-                  padding: "10px 12px",
-                  borderRadius: 12
-                }}
-              >
-                <b>Error:</b> {error}
-              </div>
-            ) : null}
-          </div>
-        </section>
-
-        <section
-          style={{
-            border: "1px solid rgba(148,163,184,0.18)",
-            borderRadius: 16,
-            padding: 14,
-            background: "rgba(15,23,42,0.55)",
-            backdropFilter: "blur(10px)"
-          }}
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
-            <div>
-              <div style={{ fontWeight: 700, marginBottom: 4 }}>Transcript</div>
-              <div style={{ fontSize: 12, color: "rgba(226,232,240,0.70)" }}>
-                Partial updates while listening + final on stop
-              </div>
-            </div>
-            <div style={{ fontSize: 12, color: "rgba(226,232,240,0.70)" }}>
-              Segments: <b style={{ color: "rgba(226,232,240,0.92)" }}>{segments.length}</b>
-            </div>
-          </div>
-
-          <div style={{ fontSize: 12, color: "rgba(226,232,240,0.70)", marginTop: 12, marginBottom: 6 }}>
-            Partial
-          </div>
-          <div
-            style={{
-              minHeight: 64,
-              whiteSpace: "pre-wrap",
-              border: "1px solid rgba(148,163,184,0.18)",
-              borderRadius: 14,
-              padding: 12,
-              background: "rgba(2,6,23,0.35)",
-              color: "rgba(226,232,240,0.92)",
-              lineHeight: 1.55
-            }}
-          >
-            {partialText || "—"}
-          </div>
-
-          <div style={{ fontSize: 12, color: "rgba(226,232,240,0.70)", marginTop: 10, marginBottom: 6 }}>
-            Final
-          </div>
-          <div
-            style={{
-              minHeight: 64,
-              whiteSpace: "pre-wrap",
-              border: "1px solid rgba(148,163,184,0.18)",
-              borderRadius: 14,
-              padding: 12,
-              background: "rgba(2,6,23,0.35)",
-              color: "rgba(226,232,240,0.92)",
-              lineHeight: 1.55
-            }}
-          >
-            {finalText || "—"}
+          <div style={{ maxHeight: 90, overflow: "auto", display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {signQueue.length === 0 ? (
+              <span style={{ color: "rgba(226,232,240,0.55)" }}>—</span>
+            ) : (
+              signQueue.map((s, i) => (
+                <span
+                  key={`${s.id}-q-${i}`}
+                  style={{
+                    fontSize: 12,
+                    padding: "4px 8px",
+                    borderRadius: 999,
+                    border: "1px solid rgba(148,163,184,0.18)"
+                  }}
+                >
+                  {signName(s)}
+                </span>
+              ))
+            )}
           </div>
         </section>
       </div>
@@ -1059,62 +1116,32 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
             border: "1px solid rgba(148,163,184,0.18)",
             borderRadius: 16,
             padding: 14,
-            background: "rgba(15,23,42,0.55)",
-            backdropFilter: "blur(10px)"
+            background: "rgba(15,23,42,0.55)"
           }}
         >
-          <div style={{ fontWeight: 700, marginBottom: 8 }}>Segments</div>
-          <div style={{ maxHeight: 420, overflow: "auto" }}>
-            {segments.length === 0 ? (
-              <div style={{ color: "rgba(226,232,240,0.65)" }}>—</div>
+          <div style={{ fontWeight: 700, marginBottom: 8 }}>Cobertura do catálogo</div>
+          <div style={{ maxHeight: 280, overflow: "auto", display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {catalog.length === 0 ? (
+              <span style={{ color: "rgba(226,232,240,0.55)" }}>—</span>
             ) : (
-              <div style={{ display: "grid", gap: 8 }}>
-                {segments.map((s) => (
-                  <div
-                    key={`${s.index}-${s.startMs}-${s.endMs}`}
+              catalog.map((s) => {
+                const hit = uniquePlayed.has(s.id);
+                return (
+                  <span
+                    key={s.id}
                     style={{
-                      border: "1px solid rgba(148,163,184,0.14)",
-                      background: "rgba(2,6,23,0.35)",
-                      borderRadius: 14,
-                      padding: "10px 12px"
+                      fontSize: 12,
+                      padding: "4px 8px",
+                      borderRadius: 999,
+                      border: `1px solid ${hit ? "rgba(16,185,129,0.45)" : "rgba(148,163,184,0.18)"}`,
+                      background: hit ? "rgba(16,185,129,0.12)" : "transparent",
+                      color: hit ? "#6ee7b7" : "rgba(226,232,240,0.7)"
                     }}
                   >
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                        <span
-                          style={{
-                            fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-                            fontSize: 12,
-                            padding: "4px 8px",
-                            borderRadius: 999,
-                            border: "1px solid rgba(148,163,184,0.18)",
-                            color: "rgba(226,232,240,0.9)"
-                          }}
-                        >
-                          #{s.index}
-                        </span>
-                        <span style={{ fontSize: 12, color: "rgba(226,232,240,0.70)" }}>
-                          {fmtMs(s.startMs)} → {fmtMs(s.endMs)}
-                        </span>
-                      </div>
-                      <span
-                        style={{
-                          fontSize: 12,
-                          padding: "4px 8px",
-                          borderRadius: 999,
-                          border: "1px solid rgba(148,163,184,0.18)",
-                          color: s.isFinal ? "rgba(226,232,240,0.92)" : "rgba(226,232,240,0.70)"
-                        }}
-                      >
-                        {s.isFinal ? "final" : "partial"}
-                      </span>
-                    </div>
-                    <div style={{ marginTop: 6, lineHeight: 1.55, color: "rgba(226,232,240,0.92)" }}>
-                      {s.text}
-                    </div>
-                  </div>
-                ))}
-              </div>
+                    {s.labelPt || s.gloss}
+                  </span>
+                );
+              })
             )}
           </div>
         </section>
@@ -1124,32 +1151,31 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
             border: "1px solid rgba(148,163,184,0.18)",
             borderRadius: 16,
             padding: 14,
-            background: "rgba(15,23,42,0.55)",
-            backdropFilter: "blur(10px)"
+            background: "rgba(15,23,42,0.55)"
           }}
         >
-          <div style={{ fontWeight: 700, marginBottom: 8 }}>Logs</div>
+          <div style={{ fontWeight: 700, marginBottom: 8 }}>Log da sessão</div>
           <div
             style={{
-              maxHeight: 420,
+              maxHeight: 280,
               overflow: "auto",
               fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-              fontSize: 12,
-              color: "rgba(226,232,240,0.88)"
+              fontSize: 12
             }}
           >
-            {logs.length === 0 ? (
+            {matchLog.length === 0 ? (
               <div style={{ color: "rgba(226,232,240,0.65)" }}>—</div>
             ) : (
-              logs.map((l, i) => (
+              matchLog.map((row, i) => (
                 <div
-                  key={i}
+                  key={`${row.ts}-${i}`}
                   style={{
-                    padding: "6px 0",
-                    borderBottom: "1px solid rgba(148,163,184,0.10)"
+                    padding: "8px 0",
+                    borderBottom: "1px solid rgba(148,163,184,0.10)",
+                    color: row.ok ? "rgba(226,232,240,0.88)" : "#fca5a5"
                   }}
                 >
-                  {l}
+                  {row.ts} [{row.source}] “{row.transcript}” → {row.ok ? row.matched : `falhou (${row.unmatched})`}
                 </div>
               ))
             )}
@@ -1158,13 +1184,7 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
       </div>
 
       <footer style={{ marginTop: 14, color: "rgba(226,232,240,0.62)", fontSize: 12, lineHeight: 1.6 }}>
-        <b>Note:</b> REST uses <code style={{ color: "rgba(226,232,240,0.86)" }}>x-api-key</code>. WebSockets can’t
-        send arbitrary headers in browsers, so this UI sends the key via{" "}
-        <code style={{ color: "rgba(226,232,240,0.86)" }}>Sec-WebSocket-Protocol</code>.
-        <div style={{ marginTop: 6 }}>
-          Portuguese speech is matched to Dataset filenames (English glosses), then the
-          V-LIBRASIL clip plays.
-        </div>
+        Crie a sessão e inicie o microfone na mesma tela. Não atualize a página no meio do teste.
       </footer>
     </div>
   </main>

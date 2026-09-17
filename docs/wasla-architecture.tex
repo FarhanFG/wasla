@@ -1,0 +1,674 @@
+% Wasla --- System Architecture
+% Compile (TeX Live / MacTeX):
+%   cd docs
+%   pdflatex wasla-architecture.tex
+%   pdflatex wasla-architecture.tex
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=22mm]{geometry}
+\usepackage{microtype}
+\usepackage{setspace}
+\setstretch{1.08}
+
+\usepackage{xcolor}
+\usepackage{hyperref}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!55!black,
+  urlcolor=blue!55!black,
+  pdftitle={Wasla System Architecture},
+  pdfauthor={Wasla Project}
+}
+
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{lastpage}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,shapes.geometric}
+
+\definecolor{WaslaNavy}{HTML}{0B1020}
+\definecolor{WaslaBlue}{HTML}{3B82F6}
+\definecolor{WaslaGreen}{HTML}{10B981}
+\definecolor{WaslaAmber}{HTML}{F59E0B}
+\definecolor{WaslaRed}{HTML}{EF4444}
+\definecolor{WaslaMuted}{HTML}{64748B}
+
+\newenvironment{infobox}[1]{%
+  \par\medskip
+  \noindent\fcolorbox{WaslaBlue!35}{WaslaBlue!6}{%
+    \begin{minipage}{\dimexpr\linewidth-2\fboxsep-2\fboxrule}%
+      \textbf{\textcolor{WaslaBlue}{#1}}\par\smallskip
+}{%
+    \end{minipage}%
+  }\par\medskip
+}
+\newenvironment{warnbox}[1]{%
+  \par\medskip
+  \noindent\fcolorbox{WaslaAmber!55}{WaslaAmber!8}{%
+    \begin{minipage}{\dimexpr\linewidth-2\fboxsep-2\fboxrule}%
+      \textbf{\textcolor{WaslaAmber!85!black}{#1}}\par\smallskip
+}{%
+    \end{minipage}%
+  }\par\medskip
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\textcolor{WaslaNavy}{\textbf{Wasla}}}
+\rhead{\textcolor{WaslaMuted}{System Architecture}}
+\cfoot{\thepage\ / \pageref{LastPage}}
+
+\title{\textcolor{WaslaNavy}{\textbf{Wasla}}\\[0.3em]
+\large System Architecture\\[0.2em]
+\large Speech-to-Text Pipeline and LIBRAS Sign Delivery}
+\author{Engineering Architecture}
+\date{24 August 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\begin{abstract}
+\noindent
+Wasla is a real-time assistive service that turns spoken Brazilian
+Portuguese into timestamped transcripts and matching LIBRAS
+(L\'{i}ngua Brasileira de Sinais) video clips. This document describes
+the \textbf{logical architecture}: system context, component
+responsibilities, control and data flows, session lifecycle, trust
+boundaries, and deployment topology. It is an architecture
+specification, not a source-code guide.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%==============================================================================
+\section{Context}
+\label{sec:context}
+%==============================================================================
+
+Wasla sits between a speaking user and a sign-language consumer
+(a hearing person watching clips, or an application embedding the
+player). The speaker's audio never reaches the sign player directly.
+It is reduced first to text, then to a short list of glosses, then to
+playable media.
+
+\begin{center}
+\begin{tikzpicture}[
+  font=\small,
+  actor/.style={draw=WaslaNavy!70, rounded corners=3pt, align=center,
+                inner sep=7pt, minimum height=10mm, minimum width=2.6cm,
+                fill=WaslaMuted!12},
+  sys/.style={draw=WaslaBlue!70!black, rounded corners=3pt, align=center,
+              inner sep=8pt, minimum height=16mm, minimum width=3.4cm,
+              fill=WaslaBlue!10, font=\small\bfseries},
+  ext/.style={draw=WaslaGreen!70!black, rounded corners=3pt, align=center,
+              inner sep=7pt, minimum height=10mm, minimum width=2.8cm,
+              fill=WaslaGreen!10},
+  arr/.style={-{Latex}, WaslaNavy!75, thick}
+]
+  \node[actor] (user) {Speaker\\(microphone)};
+  \node[sys, right=1.4cm of user] (wasla) {Wasla\\Service};
+  \node[ext, right=1.4cm of wasla] (stt) {Speech-to-text\\provider\\(Deepgram)};
+  \node[actor, below=1.15cm of user] (app) {Client app\\or test console};
+  \node[ext, below=1.15cm of stt] (media) {LIBRAS clip\\catalog};
+
+  \draw[arr] (user) -- node[above, font=\scriptsize] {PCM audio} (wasla);
+  \draw[arr] (wasla) -- node[above, font=\scriptsize] {audio windows} (stt);
+  \draw[arr] (stt) -- node[below, font=\scriptsize] {transcript} (wasla);
+  \draw[arr] (app) -- node[left, font=\scriptsize, align=right] {session\\control} (wasla);
+  \draw[arr] (wasla) -- node[right, font=\scriptsize, align=left] {partial / final\\events + clips} (app);
+  \draw[arr] (wasla) -- node[below, font=\scriptsize] {gloss lookup} (media);
+\end{tikzpicture}
+\end{center}
+
+\subsection{Problem the architecture solves}
+Conversational speech arrives as a continuous waveform. Sign playback
+needs discrete, named gestures. The architecture therefore:
+\begin{enumerate}[leftmargin=*]
+  \item isolates a \textbf{speech session} with a known audio contract;
+  \item cuts the stream into short windows so the user sees progress
+        before the utterance ends;
+  \item delegates recognition to an external ASR service;
+  \item maps Portuguese phrases onto a closed set of English glosses
+        that identify catalog videos;
+  \item streams those results back on the same live connection.
+\end{enumerate}
+
+\subsection{Architectural drivers}
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lp{9.4cm}@{}}
+\toprule
+\textbf{Driver} & \textbf{Implication} \\
+\midrule
+Low time-to-first-text & Chunked transcription rather than wait-until-stop. \\
+Browser clients & JSON-over-WebSocket; API key via subprotocol on upgrade. \\
+Portuguese speech, English gloss media
+  & Explicit alias layer between ASR output and the catalog. \\
+Single-operator / demo scale
+  & One process, in-memory session state. \\
+Provider independence of the client
+  & Client never holds the ASR credential. \\
+\bottomrule
+\end{tabular}
+\caption{Forces that shaped the design}
+\end{table}
+
+%==============================================================================
+\section{Logical Architecture}
+\label{sec:logical}
+%==============================================================================
+
+The system is a single runtime that exposes two northbound interfaces
+and two southbound dependencies. Internally it is organized as four
+logical planes.
+
+\begin{center}
+\begin{tikzpicture}[
+  font=\small,
+  plane/.style={draw=WaslaNavy!45, rounded corners=4pt, inner sep=8pt,
+                fill=#1, minimum width=14.2cm, align=left},
+  arr/.style={-{Latex}, WaslaNavy!70, thick}
+]
+  \node[plane=WaslaBlue!8] (n)
+    {\textbf{Access plane}\quad REST session API \quad$\cdot$\quad
+     WebSocket stream \quad$\cdot$\quad clip HTTP};
+  \node[plane=WaslaGreen!8, below=0.35cm of n] (c)
+    {\textbf{Control plane}\quad session lifecycle \quad$\cdot$\quad
+     authentication \quad$\cdot$\quad finalize};
+  \node[plane=WaslaAmber!10, below=0.35cm of c] (p)
+    {\textbf{Processing plane}\quad PCM buffer \quad$\cdot$\quad
+     windowing \quad$\cdot$\quad ASR adapter \quad$\cdot$\quad sign matcher};
+  \node[plane=WaslaMuted!12, below=0.35cm of p] (d)
+    {\textbf{Data plane}\quad in-memory sessions \quad$\cdot$\quad
+     on-disk LIBRAS catalog};
+
+  \draw[arr] (n) -- (c);
+  \draw[arr] (c) -- (p);
+  \draw[arr] (p) -- (d);
+\end{tikzpicture}
+\end{center}
+
+\subsection{Access plane}
+Clients never talk to the ASR vendor or the clip files directly for
+the live path. They use:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{REST} for session create, inspect, list, and finalize,
+        plus health and on-demand phrase matching;
+  \item \textbf{WebSocket} for the live audio pipe and incremental
+        results;
+  \item \textbf{HTTP media} for byte-range delivery of matched MP4
+        clips to a video element.
+\end{itemize}
+
+REST and WebSocket share the same origin and port so a browser can
+create a session and immediately upgrade to streaming without a second
+host.
+
+\subsection{Control plane}
+A session is the unit of work. The control plane allocates an
+identifier, records the negotiated sample rate, admits authenticated
+upgrades, and drives the created $\rightarrow$ streaming $\rightarrow$
+finalizing $\rightarrow$ finished progression. Finalize can be
+requested from either interface (a WebSocket \texttt{stop} or a REST
+delete). Both paths drain remaining audio before closing the
+transcript.
+
+\subsection{Processing plane}
+This plane is deliberately \textbf{not} a live ASR engine. It is a
+windowed batch pipeline:
+\begin{enumerate}[leftmargin=*]
+  \item append incoming PCM to a per-session buffer;
+  \item when enough samples exist (target $\approx 800$\,ms, cap
+        $\approx 1\,200$\,ms), wrap the slice as WAV and send it to
+        Deepgram Nova-3 configured for \texttt{pt-BR};
+  \item shift word timings onto the session timeline;
+  \item drop near-duplicate segments (echo / hallucination guard);
+  \item match surviving text to catalog glosses;
+  \item emit a partial event with new segments and signs.
+\end{enumerate}
+On finalize, leftover audio is drained, segments are marked final, and
+a light punctuation pass is applied.
+
+\subsection{Data plane}
+Session state (buffer, segments, emitted glosses) lives in process
+memory. The LIBRAS corpus lives on local disk and is indexed once at
+first use. There is no shared database and no cross-process session
+bus.
+
+\begin{warnbox}{Single-process assumption}
+REST handlers and the WebSocket endpoint must see the same session
+map. The architecture therefore assumes \textbf{one Node process} (or
+a future shared store). Horizontal replicas without sticky routing
+and shared state will create sessions that the stream cannot find.
+\end{warnbox}
+
+%==============================================================================
+\section{Component View}
+\label{sec:components}
+%==============================================================================
+
+\begin{center}
+\begin{tikzpicture}[
+  font=\scriptsize,
+  box/.style={draw=WaslaNavy!65, rounded corners=3pt, align=center,
+              inner sep=5pt, minimum height=11mm, minimum width=2.35cm,
+              fill=WaslaBlue!8},
+  ext/.style={draw=WaslaGreen!65!black, rounded corners=3pt, align=center,
+              inner sep=5pt, minimum height=11mm, minimum width=2.35cm,
+              fill=WaslaGreen!10},
+  store/.style={draw=WaslaAmber!70!black, rounded corners=3pt, align=center,
+                inner sep=5pt, minimum height=11mm, minimum width=2.35cm,
+                fill=WaslaAmber!12},
+  arr/.style={-{Latex}, WaslaNavy!75, thick}
+]
+  \node[box] (edge) {HTTP / WS\\edge};
+  \node[box, right=0.85cm of edge] (auth) {API-key\\gate};
+  \node[box, right=0.85cm of auth] (sess) {Session\\registry};
+  \node[box, below=0.85cm of sess] (win) {Audio\\windowing};
+  \node[ext, right=0.85cm of win] (asr) {Deepgram\\Nova-3};
+  \node[box, below=0.85cm of win] (match) {Gloss\\matcher};
+  \node[store, right=0.85cm of match] (cat) {Clip\\catalog};
+  \node[box, left=0.85cm of match] (emit) {Event\\emitter};
+
+  \draw[arr] (edge) -- (auth);
+  \draw[arr] (auth) -- (sess);
+  \draw[arr] (sess) -- (win);
+  \draw[arr] (win) -- (asr);
+  \draw[arr] (asr) -- (win);
+  \draw[arr] (win) -- (match);
+  \draw[arr] (match) -- (cat);
+  \draw[arr] (match) -- (emit);
+  \draw[arr] (emit) -- (edge);
+\end{tikzpicture}
+\end{center}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lp{9.6cm}@{}}
+\toprule
+\textbf{Component} & \textbf{Responsibility} \\
+\midrule
+HTTP / WS edge
+  & Accept REST, upgrade \texttt{/api/stream}, serve pages and clips. \\
+API-key gate
+  & Compare client secret to the configured Wasla key
+    (headers or WebSocket subprotocol). \\
+Session registry
+  & Own identity, status, PCM buffer, segments, sign throttle list. \\
+Audio windowing
+  & Cut PCM into latency-sized slices; serialize in-flight ASR calls. \\
+Deepgram adapter
+  & Present WAV + language/model parameters; parse transcript and timings. \\
+Gloss matcher
+  & Fold Portuguese text, longest-phrase scan against aliases and glosses. \\
+Clip catalog
+  & Map gloss $\rightarrow$ MP4 path and public clip URL. \\
+Event emitter
+  & Publish \texttt{ready}, \texttt{partial}, \texttt{final}, \texttt{error}. \\
+\bottomrule
+\end{tabular}
+\caption{Logical components}
+\end{table}
+
+%==============================================================================
+\section{Runtime Topology}
+\label{sec:runtime}
+%==============================================================================
+
+Wasla is deployed as one custom HTTP server process. That process
+hosts the web UI and REST routes and attaches a WebSocket server on
+the same listener. Clients use \texttt{http(s)} for control and
+\texttt{ws(s)} for media.
+
+\begin{center}
+\begin{tikzpicture}[
+  font=\small,
+  host/.style={draw=WaslaNavy!50, rounded corners=5pt, inner sep=10pt,
+               fill=WaslaNavy!3},
+  box/.style={draw=WaslaNavy!65, rounded corners=3pt, align=center,
+              inner sep=6pt, minimum height=9mm, fill=white},
+  arr/.style={-{Latex}, WaslaNavy!75, thick}
+]
+  \node[box] (cli) {Client};
+  \node[host, right=1.3cm of cli, minimum width=8.4cm, minimum height=3.5cm]
+    (proc) {};
+  \node[font=\bfseries\small, anchor=north] at (proc.north)
+    {Wasla process (one instance)};
+  \node[box, anchor=west] at ([xshift=0.35cm, yshift=0.35cm]proc.west)
+    (http) {HTTP listener};
+  \node[box, right=0.45cm of http] (next) {App + REST};
+  \node[box, right=0.45cm of next] (wss) {WS endpoint};
+  \node[box, below=0.45cm of next] (mem) {In-memory sessions};
+  \node[box, right=0.45cm of mem] (disk) {Dataset on disk};
+
+  \draw[arr] (cli) -- (http);
+  \draw[arr] (http) -- (next);
+  \draw[arr] (http) -- (wss);
+  \draw[arr] (next) -- (mem);
+  \draw[arr] (wss) -- (mem);
+  \draw[arr] (mem) -- (disk);
+\end{tikzpicture}
+\end{center}
+
+In production, TLS is expected to terminate at a reverse proxy in
+front of this process. The proxy must forward WebSocket upgrade
+headers and keep long-lived connections open. The service advertises
+\texttt{wss} session URLs when running with a production environment
+flag.
+
+%==============================================================================
+\section{End-to-End Data Flow}
+\label{sec:flow}
+%==============================================================================
+
+\subsection{Happy path}
+\begin{enumerate}[leftmargin=*]
+  \item Client authenticates and \textbf{creates a session}. The
+        service returns a session id, the audio contract, and a
+        WebSocket URL.
+  \item Client \textbf{upgrades} to the stream, again authenticated.
+        The service confirms with a \texttt{ready} event that restates
+        sample rate, channel count, and encoding.
+  \item Client sends \textbf{base64 PCM16LE} frames (mono, 16\,kHz).
+        Optional client-side voice activity detection may withhold
+        silence; the server does not require it.
+  \item Each completed window is transcribed. New, non-echo segments
+        become a \texttt{partial} event: text, timestamps, and any
+        matched signs.
+  \item Client sends \texttt{stop} (or REST finalize). Remaining PCM
+        is transcribed, punctuation is applied, and a \texttt{final}
+        event closes the conversation. The socket is then closed.
+  \item The client plays sign clips from the URLs carried on those
+        events, fetching media over HTTP with range requests.
+\end{enumerate}
+
+\subsection{Audio contract}
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Property} & \textbf{Value} \\
+\midrule
+Sample rate & 16\,000 Hz \\
+Channels & 1 (mono) \\
+Sample format & signed 16-bit little-endian PCM \\
+Transport encoding & Base64 inside JSON text frames \\
+Typical window & 800\,ms ($25\,600$ bytes) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The contract is fixed so every client---browser worklet, file
+streamer, or third-party SDK---can be written against one
+representation. Resampling from the device rate (often 44.1 or
+48\,kHz) is a \textbf{client} concern.
+
+\subsection{Transcript and sign payloads}
+A segment is a timed span on the session clock:
+\texttt{index}, \texttt{startMs}, \texttt{endMs}, \texttt{text},
+\texttt{isFinal}, and optional \texttt{signs}. A sign names a gloss,
+the surface form that triggered it, a category, and a clip URL. Partial
+events carry only the segments produced in that window; the final
+event carries the full list.
+
+%==============================================================================
+\section{Session Lifecycle}
+\label{sec:lifecycle}
+%==============================================================================
+
+\begin{center}
+\begin{tikzpicture}[
+  font=\small,
+  st/.style={draw=WaslaNavy!70, rounded corners=3pt, minimum width=2.3cm,
+             minimum height=8.5mm, align=center, fill=WaslaBlue!8},
+  er/.style={draw=WaslaRed!70, rounded corners=3pt, minimum width=2.3cm,
+             minimum height=8.5mm, align=center, fill=WaslaRed!8},
+  arr/.style={-{Latex}, WaslaNavy!80, thick}
+]
+  \node[st] (c) {created};
+  \node[st, right=1.05cm of c] (s) {streaming};
+  \node[st, right=1.05cm of s] (f) {finalizing};
+  \node[st, right=1.05cm of f] (d) {finished};
+  \node[er, below=1.05cm of s] (e) {error};
+
+  \draw[arr] (c) -- node[above, font=\scriptsize] {first audio} (s);
+  \draw[arr] (s) -- node[above, font=\scriptsize] {stop / finalize} (f);
+  \draw[arr] (f) -- node[above, font=\scriptsize] {drain} (d);
+  \draw[arr] (s) -- (e);
+  \draw[arr] (f) -- (e);
+\end{tikzpicture}
+\end{center}
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{created}: id issued; no audio yet.
+  \item \textbf{streaming}: buffer is growing; partials may fire.
+  \item \textbf{finalizing}: no new client audio is required; leftover
+        samples are consumed.
+  \item \textbf{finished}: transcript is complete and punctuated;
+        further audio is ignored.
+  \item \textbf{error}: ASR or internal failure; the session is not
+        silently reused.
+\end{itemize}
+
+Finalize is idempotent on a finished or failed session. In
+development, a stream that arrives with a known id but no local
+record is re-materialized so the browser path still works if REST and
+the socket briefly disagree about process-local memory.
+
+%==============================================================================
+\section{Sign-Language Subsystem}
+\label{sec:signs}
+%==============================================================================
+
+Recognition and signing are separate concerns. ASR may emit any
+Portuguese string. The catalog is a closed set of English gloss
+videos (greetings, people, questions, time, numbers, verbs,
+directions, objects, needs, feelings, emergency, abstract concepts).
+
+The matcher is a deterministic dictionary, not a generative model:
+\begin{enumerate}[leftmargin=*]
+  \item normalize text (case, diacritics, punctuation);
+  \item scan tokens with a longest-phrase-first policy;
+  \item resolve aliases (\emph{ol\'{a}} $\rightarrow$ Hello,
+        \emph{obrigado} $\rightarrow$ Thank you, \emph{\'{a}gua}
+        $\rightarrow$ Water, \ldots);
+  \item reject weak one-word aliases unless they are the entire
+        utterance (so ``um'' does not always mean the number One);
+  \item suppress the same gloss if it was already emitted within an
+        eight-second window.
+\end{enumerate}
+
+The player is a client concern: it queues clips, skips consecutive
+duplicates, and fetches MP4s by the URLs the server already chose.
+On-demand matching (typed phrase, no microphone) uses the same
+matcher without opening a speech session.
+
+%==============================================================================
+\section{Interface Architecture}
+\label{sec:interfaces}
+%==============================================================================
+
+\subsection{REST (control)}
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Method} & \textbf{Resource} & \textbf{Role} \\
+\midrule
+GET & \texttt{/api/health} & Readiness and advertised audio contract \\
+POST & \texttt{/api/sessions} & Create session, return stream URL \\
+GET & \texttt{/api/sessions} & List live sessions \\
+GET & \texttt{/api/sessions/:id} & Inspect one session \\
+DELETE & \texttt{/api/sessions/:id} & Finalize without a socket \\
+GET / POST & \texttt{/api/signs} & Catalog listing / text match \\
+GET & \texttt{/api/signs/clip/:id} & Range-capable MP4 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{WebSocket (media)}
+Endpoint: \texttt{/api/stream?sessionId=}. Messages are JSON text
+frames.
+
+\begin{center}
+\begin{tabular}{@{}llp{7.2cm}@{}}
+\toprule
+\textbf{Direction} & \textbf{Type} & \textbf{Meaning} \\
+\midrule
+S $\rightarrow$ C & \texttt{ready} & Stream accepted; audio contract \\
+C $\rightarrow$ S & \texttt{audio} & Base64 PCM chunk \\
+S $\rightarrow$ C & \texttt{partial} & New segments and signs \\
+C $\rightarrow$ S & \texttt{stop} & Request finalize \\
+S $\rightarrow$ C & \texttt{final} & Complete transcript; then close \\
+C $\rightarrow$ S & \texttt{ping} & Liveness \\
+S $\rightarrow$ C & \texttt{pong} & Liveness reply \\
+S $\rightarrow$ C & \texttt{error} & Recoverable or terminal fault \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+%==============================================================================
+\section{Security Architecture}
+\label{sec:security}
+%==============================================================================
+
+\begin{center}
+\begin{tikzpicture}[
+  font=\scriptsize,
+  zone/.style={draw=#1, rounded corners=4pt, inner sep=10pt,
+               fill=#1!6, minimum height=2.5cm, minimum width=3.5cm},
+  arr/.style={-{Latex}, WaslaNavy!70, thick}
+]
+  \node[zone=WaslaBlue] (pub) {};
+  \node[font=\bfseries\small, anchor=north] at (pub.north) {Public};
+  \node[align=center] at (pub.center) {Browser / SDK\\API key};
+
+  \node[zone=WaslaAmber, right=1.1cm of pub] (svc) {};
+  \node[font=\bfseries\small, anchor=north] at (svc.north) {Wasla};
+  \node[align=center] at (svc.center) {Session + matcher\\TLS at proxy};
+
+  \node[zone=WaslaGreen, right=1.1cm of svc] (ven) {};
+  \node[font=\bfseries\small, anchor=north] at (ven.north) {Vendor};
+  \node[align=center] at (ven.center) {Deepgram\\provider token};
+
+  \draw[arr] (pub) -- node[above, font=\scriptsize] {Wasla key} (svc);
+  \draw[arr] (svc) -- node[above, font=\scriptsize] {provider key} (ven);
+\end{tikzpicture}
+\end{center}
+
+Two secrets are distinguished:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Wasla API key} --- presented by clients on REST and on
+        the WebSocket upgrade (header, bearer, or
+        \texttt{Sec-WebSocket-Protocol}).
+  \item \textbf{Deepgram token} --- used only server-side. It must not
+        be shipped to the browser.
+\end{itemize}
+
+If the Wasla key is unset, the architecture currently falls back to
+the provider token as the expected client credential. That coupling is
+acceptable only for local development.
+
+Clip URLs are not authenticated, so the media path is an internal
+capability: suitable behind the same host or a private network, not as
+an open CDN. There is no rate limit, no maximum session duration, and
+no maximum buffered audio in the current design; those controls belong
+at the edge before untrusted production traffic.
+
+%==============================================================================
+\section{Quality Attributes}
+\label{sec:qa}
+%==============================================================================
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lp{9.2cm}@{}}
+\toprule
+\textbf{Attribute} & \textbf{How the architecture addresses it} \\
+\midrule
+Latency
+  & 800\,ms windows and partial events; one in-flight ASR call per
+    session to avoid pile-up. \\
+Accuracy
+  & Provider punctuation and smart formatting; server echo window;
+    optional client noise gate. \\
+Integrity of signs
+  & Closed catalog + aliases; weak-token rule; 8\,s re-emit throttle. \\
+Operability
+  & Health endpoint advertises language and audio contract. \\
+Scalability
+  & Not a current goal. Memory-bound sessions and a single process
+    cap concurrency. \\
+Availability
+  & ASR outage fails the session explicitly rather than inventing
+    text. \\
+Evolvability
+  & ASR is behind an adapter; the client contract (PCM + JSON events)
+    can survive a vendor change. \\
+\bottomrule
+\end{tabular}
+\caption{Quality attributes}
+\end{table}
+
+The main latency stack is
+\[
+t_{\mathrm{partial}} \approx t_{\mathrm{window}} + t_{\mathrm{network}} + t_{\mathrm{ASR}} + t_{\mathrm{match}}.
+\]
+Window size is the only term the service fully controls. Switching the
+adapter from chunked listen to a vendor live-stream API would shrink
+$t_{\mathrm{window}}$ without changing the client contract.
+
+%==============================================================================
+\section{Deployment View}
+\label{sec:deploy}
+%==============================================================================
+
+A typical environment is:
+
+\begin{enumerate}[leftmargin=*]
+  \item one compute instance running the Wasla process;
+  \item environment variables for the two keys, bind address, and port
+        (default \texttt{0.0.0.0:3001});
+  \item the LIBRAS dataset mounted on the working directory so clip
+        paths resolve;
+  \item an optional reverse proxy for TLS, WebSocket upgrades, and
+        future rate limits.
+\end{enumerate}
+
+The web UI and the API are the same origin. That choice removes CORS
+and custom-header problems for the browser console. Headless clients
+may use a different host if they can attach upgrade headers.
+
+%==============================================================================
+\section{Constraints and Evolution}
+\label{sec:limits}
+%==============================================================================
+
+The architecture is optimized for a correct, inspectable demo of
+Portuguese speech $\rightarrow$ LIBRAS clips. It does not yet provide
+true token-level streaming ASR, persistent sessions, multi-instance
+failover, speaker diarization, translation, or text-to-speech.
+
+Natural next steps that preserve the current client contract:
+\begin{itemize}[leftmargin=*]
+  \item replace chunked vendor calls with a live streaming ASR
+        session;
+  \item move the session registry to a shared store and add sticky
+        sockets;
+  \item enforce buffer and duration ceilings at the access plane;
+  \item sign or authenticate clip URLs;
+  \item version the gloss dictionary independently of the speech
+        engine.
+\end{itemize}
+
+\vfill
+\noindent\textcolor{WaslaMuted}{\small End of architecture document.
+Compile twice with \texttt{pdflatex} so contents and page references
+resolve.}
+
+\end{document}

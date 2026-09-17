@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { transcribePcm16Mono } from "./deepgram";
 import { basicPunctuateFinal } from "./punct";
-import { matchSignsFromText, type SignClip } from "./signs";
+import { matchSignsDetailed, type SignClip } from "./signs";
 
 export type TranscriptSegment = {
   index: number;
@@ -10,6 +10,9 @@ export type TranscriptSegment = {
   text: string;
   isFinal: boolean;
   signs?: SignClip[];
+  repaired?: string;
+  unmatched?: string[];
+  matched?: boolean;
 };
 
 export type SessionStatus =
@@ -114,8 +117,8 @@ export async function maybeTranscribeNextSegment(opts: {
   if (session.status !== "streaming" && session.status !== "finalizing")
     return null;
 
-  const segmentMs = opts.segmentMs ?? 800;
-  const maxSegmentMs = opts.maxSegmentMs ?? 1200;
+  const segmentMs = opts.segmentMs ?? 1000;
+  const maxSegmentMs = opts.maxSegmentMs ?? 1500;
 
   const bytesPerSample = 2; // PCM16LE mono
   const targetSamples = Math.floor((segmentMs / 1000) * session.sampleRate);
@@ -196,7 +199,8 @@ export async function maybeTranscribeNextSegment(opts: {
       );
       if (isEcho) continue;
 
-      const signs = (await matchSignsFromText(seg.text)).filter((sign) => {
+      const attempt = await matchSignsDetailed(seg.text);
+      const signs = attempt.signs.filter((sign) => {
         const recentlyPlayed = session.emittedSigns.some(
           (prev) => prev.id === sign.id && seg.startMs - prev.atMs < REPEAT_WINDOW_MS
         );
@@ -206,7 +210,14 @@ export async function maybeTranscribeNextSegment(opts: {
       for (const sign of signs) {
         session.emittedSigns.push({ id: sign.id, atMs: seg.startMs });
       }
-      storedSegments.push({ ...seg, isFinal: false, signs });
+      storedSegments.push({
+        ...seg,
+        isFinal: false,
+        signs,
+        repaired: attempt.repaired,
+        unmatched: attempt.unmatched,
+        matched: signs.length > 0
+      });
     }
 
     session.segments.push(...storedSegments);
@@ -233,7 +244,7 @@ export async function finalizeSession(session: Session) {
     const res = await maybeTranscribeNextSegment({
       session,
       segmentMs: 1,
-      maxSegmentMs: 1200
+      maxSegmentMs: 1500
     });
     if (!res && session.buffer.length === before) break;
     if (session.buffer.length === 0) break;

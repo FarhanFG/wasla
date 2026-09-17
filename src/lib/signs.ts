@@ -4,6 +4,7 @@ import path from "node:path";
 export type SignClip = {
   id: string;
   gloss: string;
+  labelPt: string;
   detected: string;
   src: string;
   category: string;
@@ -14,6 +15,14 @@ export type SignRecord = {
   gloss: string;
   category: string;
   filePath: string;
+};
+
+export type MatchAttempt = {
+  original: string;
+  repaired: string;
+  signs: SignClip[];
+  unmatched: string[];
+  ok: boolean;
 };
 
 function fold(input: string) {
@@ -41,7 +50,7 @@ const ALIASES: Record<string, string[]> = {
   Okay: ["okay", "ok", "tá", "ta", "beleza", "tranquilo"],
   Mother: ["mãe", "mae", "mamãe", "mamae", "mother", "mom"],
   Father: ["pai", "papai", "father", "dad"],
-  Child: ["criança", "crianca", "filho", "filha", "neném", "nenem", "child"],
+  Child: ["criança", "crianca", "neném", "nenem", "child"],
   Family: ["família", "familia", "family"],
   Friend: ["amigo", "amiga", "amigos", "friend"],
   What: ["o que", "o quê", "oque", "what"],
@@ -61,11 +70,11 @@ const ALIASES: Record<string, string[]> = {
   One: ["um", "uma", "número um", "numero um", "one"],
   Nine: ["nove", "número nove", "numero nove", "nine"],
   Twenty: ["vinte", "número vinte", "numero vinte", "twenty"],
-  Come: ["vem", "venha", "vir", "chegue", "come"],
+  Come: ["vem", "venha", "vir", "chegue", "venham"],
   Go: ["vai", "vá", "ir", "vamos", "go"],
-  Eat: ["comer", "come", "comi", "comendo", "eat"],
+  Eat: ["comer", "comi", "comendo", "comemos", "eat"],
   Give: ["dá", "da", "dar", "dê", "de", "give"],
-  Take: ["pega", "pegar", "toma", "tomar", "leve", "take"],
+  Take: ["pega", "pegar", "pegue", "peguei", "peguem", "pega aí", "toma", "tomar", "leve", "take"],
   See: ["ver", "vê", "ve", "olha", "olhar", "see"],
   Listen: ["ouvir", "ouve", "escuta", "escutar", "listen"],
   Left: ["esquerda", "à esquerda", "a esquerda", "left"],
@@ -74,8 +83,9 @@ const ALIASES: Record<string, string[]> = {
   Here: ["aqui", "cá", "ca", "here"],
   Enter: ["entrar", "entra", "entre", "enter"],
   Water: ["água", "agua", "beber", "bebe", "bebi", "water"],
-  Help: ["ajuda", "ajudar", "me ajuda", "socorro", "help"],
+  Help: ["ajuda", "ajudar", "me ajuda", "me ajude", "socorro", "help"],
   Bathroom: ["banheiro", "toalete", "wc", "lavabo", "bathroom"],
+  Pain: ["dor", "dói", "doi", "doendo", "doente de dor", "pain"],
   Hospital: ["hospital"],
   Doctor: ["médico", "medico", "doutor", "doutora", "doctor"],
   Sick: ["doente", "enjoado", "enjoada", "mal", "sick"],
@@ -91,16 +101,16 @@ const ALIASES: Record<string, string[]> = {
   Appointment: ["consulta", "compromisso", "agendamento", "appointment"],
   Happy: ["feliz", "alegre", "contente", "happy"],
   Sad: ["triste", "sad"],
-  Hungry: ["fome", "faminto", "faminta", "com fome", "hungry"],
+  Hungry: ["fome", "faminto", "faminta", "com fome", "estou com fome", "to com fome", "tô com fome", "hungry"],
   Thirsty: ["sede", "com sede", "sedento", "thirsty"],
   Tired: ["cansado", "cansada", "exausto", "tired"],
-  Afraid: ["medo", "com medo", "assustado", "assustada", "afraid"],
+  Afraid: ["medo", "com medo", "estou com medo", "to com medo", "tô com medo", "assustado", "assustada", "afraid"],
   Fine: ["bem", "tudo bem", "estou bem", "tô bem", "to bem", "fine"],
   Emergency: ["emergência", "emergencia", "urgência", "urgencia", "emergency"],
   Injury: ["ferimento", "ferida", "machucado", "lesão", "lesao", "injury"],
   Bleeding: ["sangrando", "sangramento", "sangue", "bleeding"],
   Danger: ["perigo", "perigoso", "perigosa", "danger"],
-  Decision: ["decisão", "decisao", "decidir", "decision"],
+  Decision: ["decisão", "decisao", "decidir", "decisões", "decisoes", "decision"],
   Freedom: ["liberdade", "freedom"],
   Impossible: ["impossível", "impossivel", "não dá", "nao da", "impossible"],
   Responsibility: ["responsabilidade", "responsável", "responsavel", "responsibility"]
@@ -121,8 +131,145 @@ const WEAK_ALIASES = new Set([
   "ok",
   "no",
   "see",
-  "go"
+  "go",
+  "vir",
+  "ir",
+  "come",
+  "comer"
 ]);
+
+/** Portuguese labels shown in the demo (English Dataset filenames stay as ids). */
+const GLOSS_PT: Record<string, string> = {
+  Hello: "Olá",
+  "Thank you": "Obrigado",
+  Please: "Por favor",
+  Sorry: "Desculpa",
+  Yes: "Sim",
+  No: "Não",
+  Okay: "Ok",
+  Mother: "Mãe",
+  Father: "Pai",
+  Child: "Criança",
+  Family: "Família",
+  Friend: "Amigo",
+  What: "O que",
+  Where: "Onde",
+  When: "Quando",
+  Who: "Quem",
+  Why: "Por que",
+  How: "Como",
+  Understand: "Entender",
+  Now: "Agora",
+  Later: "Depois",
+  Tomorrow: "Amanhã",
+  Yesterday: "Ontem",
+  Morning: "Manhã",
+  Afternoon: "Tarde",
+  Night: "Noite",
+  One: "Um",
+  Nine: "Nove",
+  Twenty: "Vinte",
+  Come: "Vir",
+  Go: "Ir",
+  Eat: "Comer",
+  Give: "Dar",
+  Take: "Pegar",
+  See: "Ver",
+  Listen: "Ouvir",
+  Left: "Esquerda",
+  Up: "Cima",
+  Down: "Baixo",
+  Here: "Aqui",
+  Enter: "Entrar",
+  Water: "Água",
+  Help: "Ajuda",
+  Bathroom: "Banheiro",
+  Hospital: "Hospital",
+  Doctor: "Médico",
+  Sick: "Doente",
+  Stop: "Parar",
+  Wait: "Esperar",
+  Food: "Comida",
+  Home: "Casa",
+  Phone: "Telefone",
+  Money: "Dinheiro",
+  Work: "Trabalho",
+  School: "Escola",
+  Document: "Documento",
+  Appointment: "Consulta",
+  Happy: "Feliz",
+  Sad: "Triste",
+  Hungry: "Fome",
+  Thirsty: "Sede",
+  Tired: "Cansado",
+  Afraid: "Medo",
+  Fine: "Bem",
+  Emergency: "Emergência",
+  Injury: "Ferimento",
+  Bleeding: "Sangramento",
+  Danger: "Perigo",
+  Decision: "Decisão",
+  Freedom: "Liberdade",
+  Impossible: "Impossível",
+  Responsibility: "Responsabilidade",
+  Pain: "Dor"
+};
+
+/** Known ASR confusions in this catalog (applied before dictionary match). */
+const ASR_REPAIRS: [RegExp, string][] = [
+  [/\bbanheira\b/g, "banheiro"],
+  [/\bcome fome\b/g, "com fome"],
+  [/\bcome medo\b/g, "com medo"],
+  [/\bcom come\b/g, "com fome"],
+  [/\bcom fomi\b/g, "com fome"],
+  [/\bmanha mae\b/g, "mae"],
+  [/\bmae manha\b/g, "mae"]
+];
+
+export function labelPtForGloss(gloss: string) {
+  return GLOSS_PT[gloss] || gloss;
+}
+
+export function repairAsrText(text: string) {
+  let folded = fold(text);
+  if (!folded) return folded;
+  for (const [pattern, replacement] of ASR_REPAIRS) {
+    folded = folded.replace(pattern, replacement);
+  }
+  return folded;
+}
+
+export function listBoostTerms() {
+  const terms = new Set<string>([
+    "mãe",
+    "mae",
+    "manhã",
+    "manha",
+    "banheiro",
+    "criança",
+    "crianca",
+    "com fome",
+    "com medo",
+    "ajuda",
+    "ajudar",
+    "decisão",
+    "decisao",
+    "pegue",
+    "pegar",
+    "olá",
+    "obrigado",
+    "água",
+    "agua",
+    "dor"
+  ]);
+  for (const aliases of Object.values(ALIASES)) {
+    for (const alias of aliases) {
+      const phrase = fold(alias);
+      if (phrase.length >= 4) terms.add(alias);
+    }
+  }
+  return [...terms];
+}
 
 let catalog: SignRecord[] | null = null;
 let byId = new Map<string, SignRecord>();
@@ -168,9 +315,25 @@ export async function loadSignCatalog(): Promise<SignRecord[]> {
   byId = new Map(records.map((r) => [r.id, r]));
   byGlossFold = new Map(records.map((r) => [fold(r.gloss), r]));
 
+  const skipEnglishPhrase = new Set([
+    "come",
+    "go",
+    "see",
+    "no",
+    "one",
+    "fine",
+    "stop",
+    "now",
+    "left",
+    "take",
+    "give"
+  ]);
   const rows: { phrase: string; gloss: string; weak: boolean }[] = [];
   for (const rec of records) {
-    rows.push({ phrase: fold(rec.gloss), gloss: rec.gloss, weak: false });
+    const glossPhrase = fold(rec.gloss);
+    if (glossPhrase && !skipEnglishPhrase.has(glossPhrase)) {
+      rows.push({ phrase: glossPhrase, gloss: rec.gloss, weak: false });
+    }
     for (const alias of ALIASES[rec.gloss] || []) {
       const phrase = fold(alias);
       if (!phrase) continue;
@@ -189,18 +352,20 @@ export function clipPayload(record: SignRecord, detected: string): SignClip {
   return {
     id: record.id,
     gloss: record.gloss,
+    labelPt: labelPtForGloss(record.gloss),
     detected,
     src: `/api/signs/clip/${encodeURIComponent(record.id)}`,
     category: record.category
   };
 }
 
-function matchDictionary(text: string): SignClip[] {
-  const folded = fold(text);
-  if (!folded) return [];
+function matchDictionary(text: string): { signs: SignClip[]; unmatched: string[]; repaired: string } {
+  const repaired = repairAsrText(text);
+  if (!repaired) return { signs: [], unmatched: [], repaired };
   const hits: SignClip[] = [];
+  const unmatched: string[] = [];
   let i = 0;
-  const tokens = folded.split(" ");
+  const tokens = repaired.split(" ");
 
   while (i < tokens.length) {
     let matched: { gloss: string; len: number; detected: string } | null = null;
@@ -208,7 +373,7 @@ function matchDictionary(text: string): SignClip[] {
       const slice = tokens.slice(i, i + len).join(" ");
       const row = phraseTable.find((p) => p.phrase === slice);
       if (!row) continue;
-      if (row.weak && !(folded === row.phrase)) continue;
+      if (row.weak && repaired !== row.phrase) continue;
       const rec = byGlossFold.get(fold(row.gloss));
       if (!rec) continue;
       matched = { gloss: row.gloss, len, detected: slice };
@@ -219,14 +384,27 @@ function matchDictionary(text: string): SignClip[] {
       if (rec) hits.push(clipPayload(rec, matched.detected));
       i += matched.len;
     } else {
+      unmatched.push(tokens[i]);
       i += 1;
     }
   }
 
-  return hits;
+  return { signs: hits, unmatched, repaired };
 }
 
 export async function matchSignsFromText(text: string): Promise<SignClip[]> {
+  const detailed = await matchSignsDetailed(text);
+  return detailed.signs;
+}
+
+export async function matchSignsDetailed(text: string): Promise<MatchAttempt> {
   await loadSignCatalog();
-  return matchDictionary(text);
+  const { signs, unmatched, repaired } = matchDictionary(text);
+  return {
+    original: text,
+    repaired,
+    signs,
+    unmatched,
+    ok: signs.length > 0
+  };
 }
