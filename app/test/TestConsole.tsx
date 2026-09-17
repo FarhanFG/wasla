@@ -193,7 +193,7 @@ export default function TestConsole({ defaultApiKey = "" }: { defaultApiKey?: st
   const resolvedBaseUrl = useMemo(() => {
     if (baseUrl.trim()) return baseUrl.trim().replace(/\/+$/, "");
     if (typeof window !== "undefined") return window.location.origin;
-    return "http://localhost:3000";
+    return "http://localhost:3001";
   }, [baseUrl]);
 
   useEffect(() => {

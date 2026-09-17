@@ -16,7 +16,7 @@ import {
 } from "./src/lib/sessions";
 
 const dev = process.env.NODE_ENV !== "production";
-const port = parseInt(process.env.PORT || "3000", 10);
+const port = parseInt(process.env.PORT || "3001", 10);
 const hostname = process.env.HOSTNAME || "0.0.0.0";
 
 // In dev, passing hostname/port into next() can lead to stale file lookups

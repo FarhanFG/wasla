@@ -23,11 +23,11 @@ Real-time transcription service using **Next.js (Node runtime)** + **Deepgram No
 npm run dev
 ```
 
-Service runs on `http://localhost:3000`.
+Service runs on `http://localhost:3001`.
 
 ### Test UI
 
-Open `http://localhost:3000/test` to create a session, stream microphone audio, and view partial/final transcripts.
+Open `http://localhost:3001/test` to create a session, stream microphone audio, and view partial/final transcripts.
 
 ### REST API
 

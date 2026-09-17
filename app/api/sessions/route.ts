@@ -37,7 +37,7 @@ export async function POST(req: NextRequest) {
     sampleRate: body.data?.sampleRate ?? 16000
   });
 
-  const host = req.headers.get("host") || "localhost:3000";
+  const host = req.headers.get("host") || "localhost:3001";
   const proto = process.env.NODE_ENV === "production" ? "wss" : "ws";
   const wsUrl = `${proto}://${host}/api/stream?sessionId=${session.id}`;
 
